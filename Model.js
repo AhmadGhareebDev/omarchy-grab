@@ -1,0 +1,363 @@
+// Pure logic for Grab: reading yt-dlp's JSON and progress output, building
+// its argument lists, and checking what the panel's fields hold. It uses no
+// QML types so the tests can run it with plain Node.
+.pragma library
+
+var MAX_INFO_CHARS = 8 * 1024 * 1024
+var MAX_FORMATS = 500
+var MAX_CHOICES = 30
+var MAX_URL = 2048
+var MAX_DIR = 1024
+
+// The progress template yt-dlp fills in for each update line. The GRAB
+// marker keeps our lines apart from anything else yt-dlp prints.
+var PROGRESS_TEMPLATE = "GRAB|%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s"
+var FILE_MARKER = "GRABFILE|"
+
+function cleanText(value, maxLength) {
+  var text = String(value === undefined || value === null ? "" : value)
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+  var limit = Number(maxLength)
+  if (isFinite(limit) && limit > 0 && text.length > limit)
+    text = text.slice(0, limit - 1) + "…"
+  return text
+}
+
+function normalizeUrl(value) {
+  var url = String(value === undefined || value === null ? "" : value).trim()
+  if (url.length === 0 || url.length > MAX_URL) return ""
+  if (/[\s\u0000-\u001f\u007f]/.test(url)) return ""
+  if (!/^https?:\/\/[^\/?#\s]+/i.test(url)) return ""
+  return url
+}
+
+function looksLikeUrl(value) {
+  return normalizeUrl(value) !== ""
+}
+
+function normalizeDir(value, home) {
+  var dir = String(value === undefined || value === null ? "" : value).trim()
+  if (dir === "") return ""
+  if (dir.length > MAX_DIR) return ""
+  if (/[\u0000-\u001f\u007f]/.test(dir)) return ""
+  if (dir === "~") dir = String(home || "")
+  else if (dir.indexOf("~/") === 0) dir = String(home || "") + dir.slice(1)
+  if (dir.length < 2 || dir.charAt(0) !== "/") return ""
+  dir = dir.replace(/\/{2,}/g, "/")
+  while (dir.length > 1 && dir.charAt(dir.length - 1) === "/") dir = dir.slice(0, -1)
+  return dir
+}
+
+function validFormatId(id) {
+  return typeof id === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(id)
+}
+
+function hasVideo(f) {
+  if (!f) return false
+  if (typeof f.vcodec !== "string" || f.vcodec === "none") return false
+  var height = Number(f.height)
+  return isFinite(height) && height > 0 && height <= 10000
+}
+
+function hasAudio(f) {
+  return !!f && typeof f.acodec === "string" && f.acodec !== "none"
+}
+
+function isUsableVideo(f) {
+  if (!hasVideo(f) || !validFormatId(f.format_id)) return false
+  var note = String(f.format_note || "").toLowerCase()
+  if (note.indexOf("storyboard") >= 0) return false
+  if (String(f.ext || "").toLowerCase() === "mhtml") return false
+  if (f.has_drm === true) return false
+  return true
+}
+
+function codecLabel(vcodec) {
+  var v = String(vcodec || "").toLowerCase()
+  if (/^avc1|^h264/.test(v)) return "H.264"
+  if (/^hev1|^hvc1|^h265/.test(v)) return "HEVC"
+  if (/^vp0?9|^vp9/.test(v)) return "VP9"
+  if (/^av01/.test(v)) return "AV1"
+  if (/^mp4v/.test(v)) return "MPEG-4"
+  return ""
+}
+
+function codecRank(vcodec) {
+  var v = String(vcodec || "").toLowerCase()
+  if (/^avc1|^h264/.test(v)) return 100
+  if (/^hev1|^hvc1|^h265/.test(v)) return 70
+  if (/^vp0?9|^vp9/.test(v)) return 50
+  if (/^av01/.test(v)) return 40
+  if (/^mp4v/.test(v)) return 30
+  return 60
+}
+
+function formatScore(f) {
+  var score = codecRank(f.vcodec)
+  if (String(f.ext || "").toLowerCase() === "mp4") score += 20
+  var tbr = Number(f.tbr)
+  // Bitrate only breaks ties between the same codec and container.
+  if (isFinite(tbr) && tbr > 0) score += Math.min(15, tbr / 1000)
+  if (hasAudio(f)) score += 5
+  if (Number(f.filesize) > 0) score += 1
+  return score
+}
+
+function estimateSize(f) {
+  var size = Number(f.filesize)
+  if (isFinite(size) && size > 0) return size
+  var approx = Number(f.filesize_approx)
+  if (isFinite(approx) && approx > 0) return approx
+  return 0
+}
+
+// One row per vertical resolution, best format for it first. Direct HTTP
+// formats win over HLS/DASH manifests when a site offers both, since the
+// manifests duplicate every resolution without a usable size.
+function videoChoices(rawFormats) {
+  var formats = Array.isArray(rawFormats) ? rawFormats.slice(0, MAX_FORMATS) : []
+  var usable = []
+  for (var i = 0; i < formats.length; i++)
+    if (isUsableVideo(formats[i])) usable.push(formats[i])
+  var direct = []
+  for (var j = 0; j < usable.length; j++)
+    if (/^https?/i.test(String(usable[j].protocol || ""))) direct.push(usable[j])
+  var pool = direct.length > 0 ? direct : usable
+
+  var bestByHeight = {}
+  for (var k = 0; k < pool.length; k++) {
+    var f = pool[k]
+    var height = Math.round(Number(f.height))
+    var previous = bestByHeight[height]
+    if (!previous || formatScore(f) > formatScore(previous)) bestByHeight[height] = f
+  }
+
+  var heights = Object.keys(bestByHeight).map(Number).sort(function(a, b) { return b - a })
+  var choices = []
+  for (var m = 0; m < heights.length && choices.length < MAX_CHOICES; m++) {
+    var chosen = bestByHeight[heights[m]]
+    var fps = Math.round(Number(chosen.fps) || 0)
+    choices.push({
+      height: heights[m],
+      label: heights[m] + "p",
+      formatId: String(chosen.format_id),
+      ext: cleanText(chosen.ext, 8),
+      fps: fps > 0 && fps < 1000 ? fps : 0,
+      codec: codecLabel(chosen.vcodec),
+      needsAudio: !hasAudio(chosen),
+      sizeBytes: estimateSize(chosen)
+    })
+  }
+  return choices
+}
+
+function parseInfo(raw) {
+  var text = String(raw || "")
+  if (text.length > MAX_INFO_CHARS) return { ok: false, code: "tooLarge" }
+  var data
+  try {
+    data = JSON.parse(text)
+  } catch (e) {
+    return { ok: false, code: "badJson" }
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) return { ok: false, code: "badJson" }
+
+  // A playlist URL with --playlist-items 1 can still come back as a playlist
+  // wrapper around its one entry.
+  if (data._type === "playlist" && Array.isArray(data.entries) && data.entries.length > 0
+      && data.entries[0] && typeof data.entries[0] === "object")
+    data = data.entries[0]
+
+  var title = cleanText(data.title, 160)
+  if (!title) title = cleanText(data.id, 64)
+  var duration = Number(data.duration)
+  if (!isFinite(duration) || duration <= 0) duration = 0
+  return {
+    ok: true,
+    title: title,
+    uploader: cleanText(data.uploader || data.channel, 80),
+    duration: duration,
+    choices: videoChoices(data.formats)
+  }
+}
+
+function pad2(n) {
+  return (n < 10 ? "0" : "") + n
+}
+
+function formatDuration(seconds) {
+  var total = Math.round(Number(seconds) || 0)
+  if (total < 0) total = 0
+  var h = Math.floor(total / 3600)
+  var m = Math.floor((total % 3600) / 60)
+  var s = total % 60
+  if (h > 0) return h + ":" + pad2(m) + ":" + pad2(s)
+  return m + ":" + pad2(s)
+}
+
+// formatNumber is Commons.I18n.formatNumber, passed in so this file stays
+// free of QML imports; tests can leave it out.
+function formatSize(bytes, formatNumber) {
+  var n = Number(bytes)
+  if (!isFinite(n) || n <= 0) return ""
+  var units = ["B", "KB", "MB", "GB", "TB"]
+  var unit = 0
+  while (n >= 1024 && unit < units.length - 1) {
+    n /= 1024
+    unit++
+  }
+  var decimals = unit === 0 ? 0 : (n >= 100 ? 0 : 1)
+  var rounded = Number(n.toFixed(decimals))
+  var shown = typeof formatNumber === "function" ? formatNumber(rounded, decimals) : n.toFixed(decimals)
+  return shown + " " + units[unit]
+}
+
+// Accepts plain seconds ("90", "90.5"), mm:ss and hh:mm:ss. An empty field
+// is valid and means "not given".
+function parseTime(value) {
+  var text = String(value === undefined || value === null ? "" : value).trim()
+  if (text === "") return { ok: true, seconds: null }
+  if (text.length > 16) return { ok: false }
+  var parts = text.split(":")
+  if (parts.length > 3) return { ok: false }
+  for (var i = 0; i < parts.length - 1; i++)
+    if (!/^\d{1,4}$/.test(parts[i])) return { ok: false }
+  if (!/^\d{1,4}(\.\d{1,3})?$/.test(parts[parts.length - 1])) return { ok: false }
+  if (Number(parts[parts.length - 1]) >= 60 && parts.length > 1) return { ok: false }
+  if (parts.length === 3 && Number(parts[1]) >= 60) return { ok: false }
+  var total = 0
+  for (var j = 0; j < parts.length; j++) total = total * 60 + Number(parts[j])
+  if (!isFinite(total) || total < 0 || total > 1000 * 3600) return { ok: false }
+  return { ok: true, seconds: Math.round(total * 1000) / 1000 }
+}
+
+function hms(seconds) {
+  var total = Math.max(0, Number(seconds) || 0)
+  var whole = Math.floor(total)
+  var millis = Math.round((total - whole) * 1000)
+  if (millis === 1000) {
+    whole += 1
+    millis = 0
+  }
+  var out = pad2(Math.floor(whole / 3600)) + ":" + pad2(Math.floor((whole % 3600) / 60)) + ":" + pad2(whole % 60)
+  if (millis > 0) out += "." + ("00" + millis).slice(-3)
+  return out
+}
+
+function buildSection(startText, endText, duration) {
+  var start = parseTime(startText)
+  if (!start.ok) return { ok: false, code: "startTime" }
+  var end = parseTime(endText)
+  if (!end.ok) return { ok: false, code: "endTime" }
+  var s = start.seconds
+  var e = end.seconds
+  if (s === null && e === null) return { ok: true, section: "" }
+  if (s !== null && e !== null && e <= s) return { ok: false, code: "range" }
+
+  var total = Number(duration)
+  if (isFinite(total) && total > 0) {
+    if (s !== null && s >= total) return { ok: false, code: "beyond" }
+    if (e !== null && e > total) e = total
+    if (s !== null && e !== null && e <= s) return { ok: false, code: "range" }
+  }
+  return { ok: true, section: "*" + (s !== null ? hms(s) : "") + "-" + (e !== null ? hms(e) : "") }
+}
+
+function buildScanArgs(url) {
+  var clean = normalizeUrl(url)
+  if (!clean) return { ok: false, code: "url" }
+  return {
+    ok: true,
+    args: ["yt-dlp", "--no-playlist", "--playlist-items", "1", "--no-warnings", "--no-colors",
+           "--socket-timeout", "15", "-J", "--", clean]
+  }
+}
+
+function buildDownloadArgs(opts) {
+  var o = opts || {}
+  var url = normalizeUrl(o.url)
+  if (!url) return { ok: false, code: "url" }
+  var dir = normalizeDir(o.dir, o.home)
+  if (!dir) return { ok: false, code: "dir" }
+
+  var section = buildSection(o.start, o.end, o.duration)
+  if (!section.ok) return section
+
+  var mode = String(o.mode || "best")
+  var args = ["yt-dlp", "--no-playlist", "--playlist-items", "1", "--no-warnings", "--no-colors",
+              "--newline", "--progress", "--no-simulate", "--socket-timeout", "15",
+              "--progress-template", PROGRESS_TEMPLATE,
+              "--print", "after_move:" + FILE_MARKER + "%(filepath)s",
+              "-P", dir, "-o", "%(title)s [%(id)s].%(ext)s"]
+
+  if (mode === "best") {
+    args.push("-f", "bestvideo+bestaudio/best")
+  } else if (mode === "audio") {
+    args.push("-f", "bestaudio/best", "-x", "--audio-format", "mp3", "--audio-quality", "0")
+  } else if (mode === "quality") {
+    var id = String(o.formatId || "")
+    if (!validFormatId(id)) return { ok: false, code: "format" }
+    args.push("-f", o.needsAudio ? id + "+bestaudio/" + id : id)
+  } else {
+    return { ok: false, code: "mode" }
+  }
+
+  if (section.section !== "") args.push("--download-sections", section.section, "--force-keyframes-at-cuts")
+  args.push("--", url)
+  return { ok: true, args: args, section: section.section, dir: dir }
+}
+
+function parseProgress(line) {
+  var text = String(line || "").trim()
+  if (text.indexOf("GRAB|") !== 0) return null
+  var parts = text.split("|")
+  if (parts.length < 7) return null
+
+  function numberOrNull(raw) {
+    var value = String(raw === undefined ? "" : raw).replace(/%/g, "").trim()
+    if (value === "") return null
+    var n = Number(value)
+    return isFinite(n) ? n : null
+  }
+
+  var percent = numberOrNull(parts[1])
+  var downloaded = numberOrNull(parts[2])
+  var total = numberOrNull(parts[3])
+  var estimate = numberOrNull(parts[4])
+  var speed = numberOrNull(parts[5])
+  var eta = numberOrNull(parts[6])
+  if (total === null) total = estimate
+  if (percent === null && downloaded !== null && total !== null && total > 0)
+    percent = downloaded / total * 100
+  if (percent === null) percent = 0
+  if (percent < 0) percent = 0
+  if (percent > 100) percent = 100
+  return { percent: percent, downloaded: downloaded, total: total, speed: speed, eta: eta }
+}
+
+function parseFile(line) {
+  var text = String(line || "").trim()
+  if (text.indexOf(FILE_MARKER) !== 0) return ""
+  var path = text.slice(FILE_MARKER.length).trim()
+  if (path.length === 0 || path.length > 4096) return ""
+  if (/[\u0000-\u001f\u007f]/.test(path)) return ""
+  return path
+}
+
+function cleanError(stderr) {
+  var text = String(stderr || "").replace(/\u001b\[[0-9;]*[A-Za-z]/g, "")
+  var lines = text.split(/\r?\n/).map(function(line) { return line.trim() })
+    .filter(function(line) { return line.length > 0 })
+  if (lines.length === 0) return ""
+  var message = ""
+  for (var i = lines.length - 1; i >= 0; i--) {
+    if (/^ERROR:/i.test(lines[i])) {
+      message = lines[i].replace(/^ERROR:\s*/i, "")
+      break
+    }
+  }
+  if (!message) message = lines[lines.length - 1]
+  return cleanText(message, 240)
+}

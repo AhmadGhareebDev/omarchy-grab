@@ -1,0 +1,5 @@
+# Screenshots and scratch files
+*.png
+!preview.png
+tests/out/
+node_modules/

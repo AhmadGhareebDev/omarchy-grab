@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "id": "ahmad.grab",
+  "name": "Grab",
+  "version": "0.1.0",
+  "author": "ahmad",
+  "license": "MIT",
+  "description": "Scan a video's formats with yt-dlp, pick best, audio or an exact quality, trim a section, and download from the bar.",
+  "keywords": [
+    "youtube",
+    "video",
+    "audio",
+    "download",
+    "yt-dlp"
+  ],
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Grab",
+    "description": "Download video or audio with yt-dlp",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "downloadDir": ""
+    },
+    "schema": [
+      {
+        "key": "downloadDir",
+        "type": "string",
+        "label": "Download folder",
+        "defaultValue": "",
+        "description": "Where downloads are saved. Leave empty to use your Downloads folder."
+      }
+    ]
+  }
+}
