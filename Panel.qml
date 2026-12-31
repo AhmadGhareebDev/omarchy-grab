@@ -304,6 +304,9 @@ Panel {
     root.downloadErrText = ""
     root.downloading = true
     root.persistFolder()
+    // The form (and whichever field had focus) hides during a download;
+    // hand the keyboard to the panel catcher so C cancels and Esc closes.
+    if (panel.loadedContent) panel.loadedContent.forceActiveFocus()
     downloadProc.command = built.args
     downloadProc.running = true
   }
@@ -331,14 +334,15 @@ Panel {
   function maybeFinishDownload() {
     if (!root.downloading || !root.downloadExited || !root.downloadErrClosed) return
     root.downloading = false
+    if (panel.loadedContent) panel.loadedContent.forceActiveFocus()
     if (root.cancelRequested) {
       root.cancelRequested = false
       root.noticeKey = "panel.cancelled"
       return
     }
     if (root.downloadExitCode === 0) {
-      root.savedPath = root.pendingFile
-      root.noticeKey = ""
+      if (root.pendingFile !== "") root.savedPath = root.pendingFile
+      else root.noticeKey = "panel.done"
       return
     }
     var detail = Model.cleanError(root.downloadErrText)
@@ -373,9 +377,33 @@ Panel {
   }
 
   // ---- Field and keyboard actions.
+  function currentField() {
+    var fields = [root.urlFieldItem, root.startFieldItem, root.endFieldItem, root.folderFieldItem]
+    for (var i = 0; i < fields.length; i++)
+      if (fields[i] && fields[i].activeFocus) return fields[i]
+    return null
+  }
+
+  function cycleField(direction, from) {
+    var fields = [root.urlFieldItem, root.startFieldItem, root.endFieldItem, root.folderFieldItem]
+    if (!fields[0]) return
+    var index = from ? fields.indexOf(from) : -1
+    if (from && index < 0) index = -1
+    var next = fields[(index + direction + fields.length * 2) % fields.length]
+    if (!next) return
+    next.forceActiveFocus()
+    next.selectAll()
+  }
+
   function handleFieldKey(event, kind) {
     if (event.key === Qt.Key_Escape) {
       root.close()
+      event.accepted = true
+      return
+    }
+    if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+      var back = event.key === Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier)
+      root.cycleField(back ? -1 : 1, root.currentField())
       event.accepted = true
       return
     }
@@ -416,8 +444,12 @@ Panel {
   }
 
   function handleTextKey(text) {
-    if (root.downloading || root.scanning) return
     var key = String(text).toLowerCase()
+    if (root.downloading) {
+      if (key === "c") root.cancelDownload()
+      return
+    }
+    if (root.scanning) return
     if (key === "b") root.setMode("best")
     else if (key === "a") root.setMode("audio")
     else if (key === "q") root.setMode("quality")
@@ -475,7 +507,7 @@ Panel {
       }
       onCloseRequested: root.close()
       onTabRequested: function(direction) {
-        root.focusUrl()
+        root.cycleField(direction, null)
       }
       onTextKey: function(text, modifiers) { root.handleTextKey(text) }
 
@@ -527,7 +559,7 @@ Panel {
               fontFamily: root.contentFontFamily
               bordered: true
               hasCursor: urlField.activeFocus
-              enabled: !root.scanning && !root.downloading
+              enabled: !root.scanning && !root.downloading && !root.missingYtdlp
               onClicked: root.scan()
             }
           }
@@ -670,6 +702,14 @@ Panel {
               anchors.right: parent.right
               spacing: Style.space(8)
 
+              Text {
+                textFormat: Text.PlainText
+                text: strings.t("panel.cancelHint")
+                color: root.mutedColor
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.caption
+                anchors.verticalCenter: parent.verticalCenter
+              }
               Button {
                 text: strings.t("panel.cancel")
                 foreground: root.contentForeground
@@ -992,7 +1032,7 @@ Panel {
                 bordered: true
                 selected: true
                 hasCursor: true
-                enabled: !root.scanning && !root.downloading
+                enabled: !root.scanning && !root.downloading && !root.missingYtdlp && !root.missingFfmpeg
                 onClicked: root.download()
               }
             }
