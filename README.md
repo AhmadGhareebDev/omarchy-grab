@@ -11,8 +11,9 @@ To be upfront: Grab is a small front-end around `yt-dlp`. It does not download a
 - **Best** — best video + audio, preferring H.264 + AAC in an MP4 so it plays everywhere.
 - **Audio** — best audio only, converted to MP3 with `ffmpeg`.
 - **Quality** — one row per resolution with codec, frame rate and approximate size, ranked to prefer compatible formats (H.264 MP4 first), plus audio when the stream has none.
-- **Trim** — optional start/end range (seconds, `mm:ss` or `hh:mm:ss`).
-- **Save to** — output folder, remembered as the widget's `downloadDir` setting.
+- **Trim** — a two-handle range slider over the video duration. Drag the handles or move the active one with `←`/`→` (`Shift` = 10 s, `Ctrl` = 60 s), `↑`/`↓` switches handles, and Reset returns to the full video. If the duration is unknown, manual Start/End fields are shown instead.
+- **Save to** — output folder with path autocomplete: type `/` or `~/` to list matching folders, use `↑`/`↓` to pick one and `Tab`/`Enter` to accept it. Remembered as the widget's `downloadDir` setting.
+- **Downloads queue** — queue as many links as you like. Two downloads run at the same time and the rest wait their turn while the panel stays usable. Each job shows its own progress, saved path or error, with per-job Cancel, Cancel all and Clear finished.
 - Progress with percent, size, speed and ETA in the panel, and a live percentage on the bar icon while downloading — even after closing the panel.
 - Keyboard-first; all text is rendered as plain text and user input never goes through a shell.
 
@@ -20,6 +21,15 @@ To be upfront: Grab is a small front-end around `yt-dlp`. It does not download a
 
 - Omarchy with shell plugin support.
 - `yt-dlp` and `ffmpeg` on `PATH` (`ffmpeg` is needed to merge streams, extract audio, or trim). The panel tells you if either is missing.
+
+## Supported sites
+
+Grab downloads whatever `yt-dlp` can handle. `yt-dlp` supports thousands of sites, but not every link is downloadable — if a site is unsupported, scanning shows a clear error.
+
+- Browse the generated list: [yt-dlp supported sites](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md)
+- Or list the extractors installed on your machine: `yt-dlp --list-extractors`
+
+The panel also links to the supported-sites list directly.
 
 ## Install
 
@@ -42,17 +52,21 @@ Then click the download icon on the bar (or summon it from your keyboard, e.g. `
 1. Open the panel. If the clipboard holds an `http(s)` link it is filled in for you.
 2. Press **Enter** to scan the link.
 3. Pick **Best**, **Audio** or **Quality**.
-4. Optionally fill **Start** / **End** and change **Save to**.
+4. Optionally adjust the **Trim** slider and change **Save to**.
 5. Press **Enter** (or click **Download**).
+6. The link clears so you can scan and queue the next one while downloads run.
 
 | Key | Action |
 | --- | --- |
 | `B` / `A` / `Q` | Best / Audio / Quality |
 | `←` `→` or `H` `L` | switch download type |
 | `↑` `↓` or `K` `J` | move in the quality list |
-| `Tab` / `Shift+Tab` | between fields (URL, start, end, folder) |
+| `Tab` / `Shift+Tab` | between fields (URL, trim, folder) |
+| `←` `→` on the trim slider | move the active handle (`Shift` 10 s, `Ctrl` 60 s) |
+| `↑` `↓` on the trim slider | switch between start and end handle |
+| `↑` `↓` in folder suggestions | pick a folder; `Tab` / `Enter` accepts, `Esc` dismisses |
 | `Enter` | scan, then download |
-| `C` | cancel the running download |
+| `C` | cancel all running and queued downloads |
 | `Esc` | close the panel (downloads keep running) |
 
 ## Remove
@@ -80,6 +94,7 @@ YouTube only offers H.264 up to 1080p; 1440p and above are VP9 or AV1. `yt-dlp`'
 ## Limitations
 
 - Single video only: playlist links use the first entry; `--no-playlist` is always passed.
+- Up to two downloads run at once; additional jobs wait in the queue.
 - No login, cookies or browser-cookie import — age-restricted, private or members-only videos fail with `yt-dlp`'s error message shown in the panel.
 - Trimming uses `--download-sections` with `--force-keyframes-at-cuts`.
 - Downloading and scanning depend on `yt-dlp` being up to date with the site.
@@ -92,7 +107,7 @@ omarchy plugin validate .
 omarchy agent look plugin . --out shot.png
 ```
 
-`Model.js` holds all parsing and argument building (pure JS, no QML imports); `Panel.qml` owns processes and UI; `BarWidget.qml` is the bar icon and forwards panel state to the bar.
+`Model.js` holds all parsing and argument building (pure JS, no QML imports); `Panel.qml` owns processes, the queue and UI; `DownloadJob.qml` is one queued yt-dlp process; `TrimRange.qml` is the trim slider; `BarWidget.qml` is the bar icon and forwards panel state to the bar.
 
 ## License
 
