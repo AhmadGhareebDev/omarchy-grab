@@ -14,6 +14,7 @@ BarWidget {
   readonly property var panel: panelLoader.item
   readonly property bool downloading: panel ? panel.downloading === true : false
   readonly property real percent: panel ? panel.percent : 0
+  readonly property int activeCount: panel ? panel.activeCount : 0
 
   // Shape contract for shell.summon/hide/toggle routing: the bar looks for
   // open, close and opened on the bar-widget root.
@@ -42,10 +43,10 @@ BarWidget {
   function injectPanel() {
     var target = panelLoader.item
     if (!target) return
-    if ("bar" in target) target.bar = root.bar
-    if ("settings" in target) target.settings = root.settings
-    if ("anchorItem" in target) target.anchorItem = button
-    if ("hostWidget" in target) target.hostWidget = root
+    target.bar = root.bar
+    target.settings = root.settings
+    target.anchorItem = button
+    target.hostWidget = root
   }
 
   onBarChanged: injectPanel()
@@ -86,7 +87,9 @@ BarWidget {
           : "󰇚"
     active: root.downloading
     tooltipText: root.downloading
-                 ? strings.t("bar.downloading").arg(Commons.I18n.formatNumber(Math.round(root.percent)))
+                 ? (root.activeCount > 1
+                    ? strings.t("bar.downloadingMany").arg(Commons.I18n.formatNumber(Math.round(root.percent))).arg(root.activeCount)
+                    : strings.t("bar.downloading").arg(Commons.I18n.formatNumber(Math.round(root.percent))))
                  : strings.t("bar.tooltip")
     onPressed: function(mouseButton) {
       if (mouseButton === Qt.LeftButton || mouseButton === Qt.MiddleButton) root.togglePanel()

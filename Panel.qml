@@ -8,7 +8,8 @@ import "Model.js" as Model
 
 // Grab's popup: paste a link, scan its formats with yt-dlp, pick best,
 // audio or one of the scanned qualities, optionally trim a section, and
-// watch the download from the bar.
+// queue a download. Several downloads can run at once (with the rest
+// waiting in a queue) while the panel keeps working.
 Panel {
   id: root
   moduleName: "ahmad.grab"
@@ -18,6 +19,9 @@ Panel {
   property var anchorItem: null
   property var hostWidget: null
   readonly property var barIdentity: hostWidget || root
+
+  // How many yt-dlp downloads run side by side; further jobs wait their turn.
+  readonly property int maxActiveDownloads: 2
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
@@ -35,15 +39,19 @@ Panel {
   property var info: null
   property string mode: "best"
   property int qualityIndex: 0
-  property bool downloading: false
-  property bool cancelRequested: false
-  property real percent: 0
-  property real downloadedBytes: 0
-  property real totalBytes: 0
-  property real speedBytes: 0
-  property real etaSeconds: -1
-  property string pendingFile: ""
-  property string savedPath: ""
+  property real trimStart: 0
+  property real trimEnd: 0
+  property var folderSuggestions: []
+  property int folderSuggestionIndex: 0
+  property var folderQuery: null
+  property int folderToken: 0
+  property int activeFolderToken: 0
+  property bool folderListPending: false
+  property bool suppressFolderQuery: false
+  property var jobs: []
+  property int nextJobId: 1
+  property int jobsRevision: 0
+  property bool cancellingAll: false
   property string noticeKey: ""
   property string errorKey: ""
   property string errorDetail: ""
@@ -56,13 +64,65 @@ Panel {
   readonly property var urlFieldItem: panel.loadedContent ? panel.loadedContent.urlField : null
   readonly property var startFieldItem: panel.loadedContent ? panel.loadedContent.startField : null
   readonly property var endFieldItem: panel.loadedContent ? panel.loadedContent.endField : null
+  readonly property var trimRangeItem: panel.loadedContent ? panel.loadedContent.trimRange : null
   readonly property var folderFieldItem: panel.loadedContent ? panel.loadedContent.folderField : null
   readonly property var qualityScrollItem: panel.loadedContent ? panel.loadedContent.qualityScroll : null
-  readonly property bool typing: root.urlFieldItem !== null && (root.urlFieldItem.activeFocus || root.startFieldItem.activeFocus || root.endFieldItem.activeFocus || root.folderFieldItem.activeFocus)
+  readonly property bool typing: root.urlFieldItem !== null && (
+      root.urlFieldItem.activeFocus
+      || root.startFieldItem.activeFocus
+      || root.endFieldItem.activeFocus
+      || root.trimRangeItem.activeFocus
+      || root.folderFieldItem.activeFocus)
   readonly property bool hasNotice: root.noticeKey !== "" && root.errorText === ""
+
+  readonly property int runningCount: {
+    root.jobsRevision
+    var n = 0
+    for (var i = 0; i < root.jobs.length; i++)
+      if (root.jobs[i].status === "running") n++
+    return n
+  }
+  readonly property int queuedCount: {
+    root.jobsRevision
+    var n = 0
+    for (var i = 0; i < root.jobs.length; i++)
+      if (root.jobs[i].status === "queued") n++
+    return n
+  }
+  readonly property int activeCount: root.runningCount + root.queuedCount
+  readonly property bool downloading: root.activeCount > 0
+  // Average of the jobs currently transferring, shown on the bar.
+  readonly property real percent: {
+    root.jobsRevision
+    var sum = 0
+    var n = 0
+    for (var i = 0; i < root.jobs.length; i++) {
+      var job = root.jobs[i]
+      if (job.status !== "running") continue
+      sum += Math.max(0, Math.min(100, job.percent))
+      n++
+    }
+    return n > 0 ? sum / n : 0
+  }
+  readonly property bool hasFinishedJobs: {
+    root.jobsRevision
+    for (var i = 0; i < root.jobs.length; i++) {
+      var status = root.jobs[i].status
+      if (status === "done" || status === "cancelled" || status === "error") return true
+    }
+    return false
+  }
+
+  readonly property bool hasDuration: root.info !== null && root.info.duration >= 1
+  readonly property bool trimWhole: !root.hasDuration
+      || (root.trimStart <= 0 && root.trimEnd >= Math.floor(root.info.duration))
+  readonly property bool wantsSection: root.hasDuration
+      ? !root.trimWhole
+      : root.startFieldItem !== null && (root.startFieldItem.text.trim() !== "" || root.endFieldItem.text.trim() !== "")
+  readonly property string downloadLabel: root.wantsSection ? strings.t("panel.downloadSection") : strings.t("panel.download")
+
   readonly property string statusText: {
     if (root.errorText !== "") return root.errorText
-    if (root.savedPath !== "") return strings.t("panel.saved").arg(root.savedPath)
     if (root.hasNotice) return strings.t(root.noticeKey)
     return ""
   }
@@ -72,18 +132,20 @@ Panel {
     if (root.errorKey === "") return ""
     return root.errorDetail !== "" ? strings.t(root.errorKey).arg(root.errorDetail) : strings.t(root.errorKey)
   }
-  readonly property bool wantsSection: root.startFieldItem !== null && (root.startFieldItem.text.trim() !== "" || root.endFieldItem.text.trim() !== "")
-  readonly property string downloadLabel: root.wantsSection ? strings.t("panel.downloadSection") : strings.t("panel.download")
+
+  onSettingsChanged: root.fillFolderField()
 
   // ---- Panel lifecycle.
   onOpenedChanged: {
-    if (!opened) return
+    if (!opened) {
+      root.clearFolderSuggestions()
+      return
+    }
     root.errorKey = ""
     root.errorDetail = ""
     root.noticeKey = ""
     root.checkTools()
-    if (root.folderFieldItem && root.folderFieldItem.text.trim() === "")
-      root.folderFieldItem.text = String(root.setting("downloadDir", "") || "")
+    root.fillFolderField()
     Qt.callLater(root.focusUrl)
   }
 
@@ -91,7 +153,14 @@ Panel {
   // appear after the panel opened; focus it (and offer a copied link) then.
   onUrlFieldItemChanged: {
     if (!root.opened || !root.urlFieldItem) return
+    root.fillFolderField()
     Qt.callLater(root.focusUrl)
+  }
+
+  function fillFolderField() {
+    if (!root.folderFieldItem || root.folderFieldItem.text.trim() !== "") return
+    var stored = String(root.setting("downloadDir", "") || "")
+    if (stored !== "") root.folderFieldItem.text = stored
   }
 
   function focusUrl() {
@@ -156,6 +225,88 @@ Panel {
     }
   }
 
+  // ---- Folder autocomplete. Typing / or ~/ lists matching subfolders via
+  //      `ls -1p -- <dir>` (argument array, never a shell).
+  Timer {
+    id: folderDebounce
+    interval: 140
+    repeat: false
+    onTriggered: root.requestFolderSuggestions()
+  }
+
+  function clearFolderSuggestions() {
+    root.folderSuggestions = []
+    root.folderSuggestionIndex = 0
+    root.folderQuery = null
+    root.folderToken += 1
+    root.activeFolderToken = 0
+    root.folderListPending = false
+    folderDebounce.stop()
+    if (folderListProc.running) folderListProc.running = false
+  }
+
+  function requestFolderSuggestions() {
+    if (!root.folderFieldItem) return
+    var query = Model.parseFolderQuery(root.folderFieldItem.text, root.home)
+    root.folderToken += 1
+    root.folderQuery = query
+    if (!query.ok) {
+      root.folderSuggestions = []
+      root.folderSuggestionIndex = 0
+      return
+    }
+    if (folderListProc.running) {
+      root.folderListPending = true
+      return
+    }
+    var args = Model.buildFolderListArgs(query.dir)
+    if (!args) {
+      root.folderSuggestions = []
+      root.folderSuggestionIndex = 0
+      return
+    }
+    root.folderListPending = false
+    root.activeFolderToken = root.folderToken
+    folderListProc.command = args
+    folderListProc.running = true
+  }
+
+  function moveFolderSuggestion(delta) {
+    var count = root.folderSuggestions.length
+    if (count === 0) return
+    root.folderSuggestionIndex = (root.folderSuggestionIndex + delta + count) % count
+  }
+
+  function acceptFolderSuggestion(index) {
+    var item = root.folderSuggestions[index]
+    if (!item || !root.folderFieldItem) return
+    root.suppressFolderQuery = true
+    root.folderFieldItem.text = item.completion
+    root.suppressFolderQuery = false
+    root.folderFieldItem.cursorPosition = item.completion.length
+    root.clearFolderSuggestions()
+    root.folderFieldItem.forceActiveFocus()
+  }
+
+  Process {
+    id: folderListProc
+    command: []
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        if (root.activeFolderToken === 0 || root.activeFolderToken !== root.folderToken) return
+        root.folderSuggestions = Model.folderSuggestions(String(text || ""), root.folderQuery, 6)
+        root.folderSuggestionIndex = 0
+      }
+    }
+    onExited: function(exitCode) {
+      if (root.folderListPending) {
+        root.folderListPending = false
+        root.requestFolderSuggestions()
+      }
+    }
+  }
+
   // ---- Scanning.
   property bool scanExited: false
   property int scanExitCode: 0
@@ -165,15 +316,15 @@ Panel {
   property string scanErrText: ""
 
   function scan() {
-    if (root.scanning || root.downloading || !root.urlFieldItem) return
+    if (root.scanning || !root.urlFieldItem) return
     var built = Model.buildScanArgs(root.urlFieldItem.text)
     if (!built.ok) {
       root.setError("panel.error." + built.code, "")
       return
     }
+    root.clearFolderSuggestions()
     root.errorKey = ""
     root.errorDetail = ""
-    root.savedPath = ""
     root.noticeKey = ""
     root.scannedUrl = String(root.urlFieldItem.text).trim()
     root.info = null
@@ -194,7 +345,8 @@ Panel {
     if (!root.urlFieldItem || String(root.urlFieldItem.text).trim() !== root.scannedUrl) return
     if (root.scanExitCode !== 0) {
       var detail = Model.cleanError(root.scanErrText)
-      if (detail !== "") root.setError("panel.error.scanFailed", detail)
+      if (Model.isUnsupportedUrlError(detail)) root.setError("panel.error.unsupportedSite", "")
+      else if (detail !== "") root.setError("panel.error.scanFailed", detail)
       else root.setError("panel.error.badJson", "")
       return
     }
@@ -203,9 +355,12 @@ Panel {
       root.setError("panel.error." + parsed.code, "")
       return
     }
+    root.fillFolderField()
     root.info = parsed
     root.mode = "best"
     root.qualityIndex = 0
+    root.trimStart = 0
+    root.trimEnd = parsed.duration >= 1 ? Math.floor(parsed.duration) : 0
   }
 
   Process {
@@ -234,11 +389,12 @@ Panel {
     }
   }
 
-  // ---- Downloading.
-  property bool downloadExited: false
-  property int downloadExitCode: 0
-  property bool downloadErrClosed: false
-  property string downloadErrText: ""
+  // ---- Download queue. Each job is a DownloadJob object owning one
+  //      yt-dlp Process; Panel starts queued jobs up to maxActiveDownloads.
+  Component {
+    id: jobComponent
+    DownloadJob {}
+  }
 
   function effectiveDir() {
     var typed = root.folderFieldItem ? root.folderFieldItem.text.trim() : ""
@@ -262,8 +418,8 @@ Panel {
       root.bar.shell.updateEntryInline(root.moduleName, entry)
   }
 
-  function download() {
-    if (root.scanning || root.downloading) return
+  function queueDownload() {
+    if (root.scanning) return
     if (!root.info) {
       root.scan()
       return
@@ -273,102 +429,143 @@ Panel {
       var choices = root.info.choices || []
       choice = choices[root.qualityIndex] || null
     }
+    var startText = ""
+    var endText = ""
+    if (root.hasDuration) {
+      if (!root.trimWhole) {
+        startText = String(Math.round(root.trimStart))
+        endText = String(Math.round(root.trimEnd))
+      }
+    } else {
+      startText = root.startFieldItem ? root.startFieldItem.text : ""
+      endText = root.endFieldItem ? root.endFieldItem.text : ""
+    }
+    var url = root.urlFieldItem ? root.urlFieldItem.text.trim() : ""
     var built = Model.buildDownloadArgs({
-      url: root.urlFieldItem ? root.urlFieldItem.text : "",
+      url: url,
       dir: root.effectiveDir(),
       home: root.home,
       mode: root.mode,
       formatId: choice ? choice.formatId : "",
       needsAudio: choice ? choice.needsAudio : false,
-      start: root.startFieldItem ? root.startFieldItem.text : "",
-      end: root.endFieldItem ? root.endFieldItem.text : "",
+      start: startText,
+      end: endText,
       duration: root.info.duration
     })
     if (!built.ok) {
       root.setError("panel.error." + built.code, "")
       return
     }
+    root.persistFolder()
+
+    var title = root.info.title !== "" ? root.info.title : url
+    var modeLabel = root.mode === "best" ? strings.t("panel.modeBest")
+                 : root.mode === "audio" ? strings.t("panel.modeAudio")
+                 : (choice ? choice.label : strings.t("panel.modeQuality"))
+    var labelParts = [modeLabel]
+    if (built.section !== "") labelParts.push(strings.t("panel.trimmed"))
+    var job = jobComponent.createObject(root, {
+      jobId: root.nextJobId,
+      url: url,
+      title: title,
+      mode: root.mode,
+      formatLabel: labelParts.join(" · "),
+      trimmed: built.section !== "",
+      args: built.args,
+      status: "queued"
+    })
+    if (!job) return
+    root.nextJobId += 1
+    root.jobs = root.jobs.concat([job])
+    job.changed.connect(function() { root.jobsRevision += 1 })
+    job.finished.connect(function() { root.onJobFinished(job) })
+    root.jobsRevision += 1
+    root.clearFolderSuggestions()
+
+    // Clear the scanned form so the next link can be pasted right away.
+    if (root.urlFieldItem) root.urlFieldItem.text = ""
+    root.scannedUrl = ""
+    root.info = null
+    root.mode = "best"
+    root.qualityIndex = 0
+    root.trimStart = 0
+    root.trimEnd = 0
     root.errorKey = ""
     root.errorDetail = ""
-    root.savedPath = ""
-    root.noticeKey = ""
-    root.cancelRequested = false
-    root.percent = 0
-    root.downloadedBytes = 0
-    root.totalBytes = 0
-    root.speedBytes = 0
-    root.etaSeconds = -1
-    root.pendingFile = ""
-    root.downloadExited = false
-    root.downloadErrClosed = false
-    root.downloadErrText = ""
-    root.downloading = true
-    root.persistFolder()
-    // The form (and whichever field had focus) hides during a download;
-    // hand the keyboard to the panel catcher so C cancels and Esc closes.
-    if (panel.loadedContent) panel.loadedContent.forceActiveFocus()
-    downloadProc.command = built.args
-    downloadProc.running = true
-  }
-
-  function cancelDownload() {
-    if (!root.downloading || root.cancelRequested) return
-    root.cancelRequested = true
-    downloadProc.signal(15)
-  }
-
-  function handleLine(line) {
-    var progress = Model.parseProgress(line)
-    if (progress) {
-      root.percent = progress.percent
-      root.downloadedBytes = progress.downloaded !== null ? progress.downloaded : 0
-      root.totalBytes = progress.total !== null ? progress.total : 0
-      root.speedBytes = progress.speed !== null ? progress.speed : 0
-      root.etaSeconds = progress.eta !== null ? progress.eta : -1
-      return
-    }
-    var file = Model.parseFile(line)
-    if (file !== "") root.pendingFile = file
-  }
-
-  function maybeFinishDownload() {
-    if (!root.downloading || !root.downloadExited || !root.downloadErrClosed) return
-    root.downloading = false
-    if (panel.loadedContent) panel.loadedContent.forceActiveFocus()
-    if (root.cancelRequested) {
-      root.cancelRequested = false
-      root.noticeKey = "panel.cancelled"
-      return
-    }
-    if (root.downloadExitCode === 0) {
-      if (root.pendingFile !== "") root.savedPath = root.pendingFile
-      else root.noticeKey = "panel.done"
-      return
-    }
-    var detail = Model.cleanError(root.downloadErrText)
-    if (detail !== "") root.setError("panel.error.downloadFailed", detail)
-    else root.setError("panel.error.downloadFailedPlain", "")
-  }
-
-  Process {
-    id: downloadProc
-    command: []
-    stdout: SplitParser {
-      onRead: function(line) { root.handleLine(line) }
-    }
-    stderr: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        root.downloadErrText = String(text || "")
-        root.downloadErrClosed = true
-        root.maybeFinishDownload()
+    root.noticeKey = "panel.queued"
+    root.pumpQueue()
+    Qt.callLater(function() {
+      if (root.opened && root.urlFieldItem) {
+        root.urlFieldItem.forceActiveFocus()
+        root.urlFieldItem.selectAll()
       }
+    })
+  }
+
+  function pumpQueue() {
+    if (!root.jobs || !root.jobs.length) return
+    var running = 0
+    for (var i = 0; i < root.jobs.length; i++)
+      if (root.jobs[i].status === "running") running++
+    var snapshot = root.jobs.slice()
+    for (var j = 0; j < snapshot.length && running < root.maxActiveDownloads; j++) {
+      if (snapshot[j].status !== "queued") continue
+      snapshot[j].start()
+      running++
     }
-    onExited: function(exitCode) {
-      root.downloadExitCode = exitCode
-      root.downloadExited = true
-      root.maybeFinishDownload()
+    root.jobsRevision += 1
+  }
+
+  function onJobFinished(job) {
+    root.jobsRevision += 1
+    if (!root.cancellingAll) root.pumpQueue()
+  }
+
+  function cancelAll() {
+    if (root.activeCount === 0) return
+    root.cancellingAll = true
+    var snapshot = root.jobs.slice()
+    for (var i = 0; i < snapshot.length; i++) {
+      var status = snapshot[i].status
+      if (status === "queued" || status === "running") snapshot[i].cancel()
     }
+    root.cancellingAll = false
+    root.jobsRevision += 1
+    root.pumpQueue()
+    root.noticeKey = "panel.cancelledAll"
+  }
+
+  function clearFinished() {
+    var kept = []
+    for (var i = 0; i < root.jobs.length; i++) {
+      var status = root.jobs[i].status
+      if (status === "running" || status === "queued") kept.push(root.jobs[i])
+    }
+    root.jobs = kept
+    root.jobsRevision += 1
+    root.noticeKey = ""
+    if (root.opened && root.urlFieldItem && !root.typing) root.urlFieldItem.forceActiveFocus()
+  }
+
+  function jobStateText(job) {
+    if (!job) return ""
+    if (job.status === "queued") return strings.t("panel.jobQueued")
+    if (job.status === "done") {
+      return job.savedPath !== "" ? strings.t("panel.saved").arg(job.savedPath) : strings.t("panel.done")
+    }
+    if (job.status === "cancelled") return strings.t("panel.cancelled")
+    if (job.status === "error") {
+      return job.errorDetail !== "" ? strings.t("panel.error.downloadFailed").arg(job.errorDetail)
+                                    : strings.t("panel.error.downloadFailedPlain")
+    }
+    return ""
+  }
+
+  function jobSizeText(job) {
+    if (!job) return ""
+    var done = root.sizeText(job.downloadedBytes, false)
+    var all = job.totalBytes > 0 ? root.sizeText(job.totalBytes, false) : ""
+    return all !== "" ? done + " / " + all : done
   }
 
   function setError(key, detail) {
@@ -377,25 +574,63 @@ Panel {
   }
 
   // ---- Field and keyboard actions.
+  function fieldList() {
+    var fields = []
+    if (root.urlFieldItem) fields.push(root.urlFieldItem)
+    if (root.info !== null) {
+      if (root.hasDuration) {
+        if (root.trimRangeItem) fields.push(root.trimRangeItem)
+      } else {
+        if (root.startFieldItem) fields.push(root.startFieldItem)
+        if (root.endFieldItem) fields.push(root.endFieldItem)
+      }
+      if (root.folderFieldItem) fields.push(root.folderFieldItem)
+    }
+    return fields
+  }
+
   function currentField() {
-    var fields = [root.urlFieldItem, root.startFieldItem, root.endFieldItem, root.folderFieldItem]
+    var fields = root.fieldList()
     for (var i = 0; i < fields.length; i++)
       if (fields[i] && fields[i].activeFocus) return fields[i]
     return null
   }
 
   function cycleField(direction, from) {
-    var fields = [root.urlFieldItem, root.startFieldItem, root.endFieldItem, root.folderFieldItem]
-    if (!fields[0]) return
+    var fields = root.fieldList()
+    if (!fields.length) return
     var index = from ? fields.indexOf(from) : -1
     if (from && index < 0) index = -1
     var next = fields[(index + direction + fields.length * 2) % fields.length]
     if (!next) return
     next.forceActiveFocus()
-    next.selectAll()
+    if (typeof next.selectAll === "function") next.selectAll()
   }
 
   function handleFieldKey(event, kind) {
+    if (kind === "folder" && root.folderSuggestions.length > 0) {
+      if (event.key === Qt.Key_Down) {
+        root.moveFolderSuggestion(1)
+        event.accepted = true
+        return
+      }
+      if (event.key === Qt.Key_Up) {
+        root.moveFolderSuggestion(-1)
+        event.accepted = true
+        return
+      }
+      if (event.key === Qt.Key_Escape) {
+        root.clearFolderSuggestions()
+        event.accepted = true
+        return
+      }
+      if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+          || (event.key === Qt.Key_Tab && !(event.modifiers & Qt.ShiftModifier))) {
+        root.acceptFolderSuggestion(root.folderSuggestionIndex)
+        event.accepted = true
+        return
+      }
+    }
     if (event.key === Qt.Key_Escape) {
       root.close()
       event.accepted = true
@@ -410,13 +645,13 @@ Panel {
     if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
       event.accepted = true
       if (kind === "url") root.scan()
-      else if (root.info) root.download()
+      else if (root.info) root.queueDownload()
       else root.scan()
     }
   }
 
   function setMode(next) {
-    if (root.downloading || root.scanning || !root.info) return
+    if (root.scanning || !root.info) return
     if (next === "quality" && (!root.info.choices || root.info.choices.length === 0)) return
     root.mode = next
     if (next === "quality") Qt.callLater(function() {
@@ -425,7 +660,7 @@ Panel {
   }
 
   function moveCursor(dx, dy) {
-    if (root.downloading || root.scanning || !root.info) return
+    if (root.scanning || !root.info) return
     var modes = ["best", "audio", "quality"]
     if (dx !== 0) {
       var start = modes.indexOf(root.mode)
@@ -445,8 +680,8 @@ Panel {
 
   function handleTextKey(text) {
     var key = String(text).toLowerCase()
-    if (root.downloading) {
-      if (key === "c") root.cancelDownload()
+    if (key === "c") {
+      root.cancelAll()
       return
     }
     if (root.scanning) return
@@ -494,6 +729,7 @@ Panel {
       property alias urlField: urlField
       property alias startField: startField
       property alias endField: endField
+      property alias trimRange: trimRange
       property alias folderField: folderField
       property alias qualityScroll: qualityScroll
       implicitHeight: mainColumn.implicitHeight
@@ -501,8 +737,8 @@ Panel {
       blocked: root.typing
       onMoveRequested: function(dx, dy) { root.moveCursor(dx, dy) }
       onActivateRequested: function(modifiers) {
-        if (root.downloading || root.scanning) return
-        if (root.info) root.download()
+        if (root.scanning) return
+        if (root.info) root.queueDownload()
         else root.scan()
       }
       onCloseRequested: root.close()
@@ -536,7 +772,7 @@ Panel {
               placeholderText: strings.t("panel.urlPlaceholder")
               foreground: root.contentForeground
               font.family: root.contentFontFamily
-              enabled: !root.scanning && !root.downloading
+              enabled: !root.scanning
               activeFocusOnTab: true
               inputMethodHints: Qt.ImhNoPredictiveText
               onTextChanged: {
@@ -544,7 +780,6 @@ Panel {
                   root.info = null
                   root.errorKey = ""
                   root.errorDetail = ""
-                  root.savedPath = ""
                   root.noticeKey = ""
                 }
               }
@@ -559,22 +794,50 @@ Panel {
               fontFamily: root.contentFontFamily
               bordered: true
               hasCursor: urlField.activeFocus
-              enabled: !root.scanning && !root.downloading && !root.missingYtdlp
+              enabled: !root.scanning && !root.missingYtdlp
               onClicked: root.scan()
             }
           }
 
-          // ---- Status line: errors, the saved path, or a short notice.
+          // ---- Status line: errors or a short notice.
           Text {
             width: parent.width
             visible: root.statusText !== ""
             textFormat: Text.PlainText
             text: root.statusText
-            color: root.errorText !== "" ? Commons.Color.urgent
-                 : root.savedPath !== "" ? root.accentColor : root.mutedColor
+            color: root.errorText !== "" ? Commons.Color.urgent : root.mutedColor
             font.family: root.contentFontFamily
             font.pixelSize: Style.font.bodySmall
             wrapMode: Text.Wrap
+          }
+
+          // ---- Supported-sites disclosure.
+          Row {
+            width: parent.width
+            spacing: Style.space(8)
+
+            Text {
+              width: Math.max(0, parent.width - sitesButton.width - parent.spacing)
+              textFormat: Text.PlainText
+              text: strings.t("panel.sitesNotice")
+              color: root.mutedColor
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+              anchors.verticalCenter: parent.verticalCenter
+            }
+            Button {
+              id: sitesButton
+              text: strings.t("panel.sitesLink")
+              foreground: root.contentForeground
+              accent: root.accentColor
+              fontFamily: root.contentFontFamily
+              fontSize: Style.font.bodySmall
+              horizontalPadding: Style.space(8)
+              verticalPadding: Style.space(2)
+              bordered: true
+              onClicked: Qt.openUrlExternally("https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md")
+            }
           }
 
           // ---- Reading formats.
@@ -604,10 +867,206 @@ Panel {
             }
           }
 
+          // ---- Download queue.
+          Column {
+            width: parent.width
+            visible: root.jobs.length > 0
+            spacing: Style.space(6)
+
+            Item {
+              width: parent.width
+              height: Math.max(jobsTitle.implicitHeight, jobsButtons.implicitHeight)
+
+              Text {
+                id: jobsTitle
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: strings.t("panel.jobs").arg(root.jobs.length)
+                color: root.contentForeground
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.bodySmall
+                font.bold: true
+              }
+
+              Row {
+                id: jobsButtons
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Style.space(6)
+
+                Button {
+                  visible: root.activeCount > 0
+                  text: strings.t("panel.cancelAll")
+                  foreground: root.contentForeground
+                  accent: root.accentColor
+                  fontFamily: root.contentFontFamily
+                  fontSize: Style.font.bodySmall
+                  horizontalPadding: Style.space(8)
+                  verticalPadding: Style.space(2)
+                  bordered: true
+                  onClicked: root.cancelAll()
+                }
+                Button {
+                  visible: root.hasFinishedJobs
+                  text: strings.t("panel.clearFinished")
+                  foreground: root.contentForeground
+                  accent: root.accentColor
+                  fontFamily: root.contentFontFamily
+                  fontSize: Style.font.bodySmall
+                  horizontalPadding: Style.space(8)
+                  verticalPadding: Style.space(2)
+                  bordered: true
+                  onClicked: root.clearFinished()
+                }
+              }
+            }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Repeater {
+                model: root.jobs
+
+                Rectangle {
+                  id: jobRow
+                  required property var modelData
+                  readonly property var job: modelData
+
+                  width: mainColumn.width
+                  height: jobBody.implicitHeight + Style.space(12)
+                  radius: Style.cornerRadius
+                  color: Util.alpha(root.contentForeground, 0.05)
+
+                  Column {
+                    id: jobBody
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: Style.space(10)
+                    anchors.rightMargin: Style.space(10)
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Style.space(4)
+
+                    Row {
+                      width: parent.width
+                      spacing: Style.space(8)
+
+                      Text {
+                        width: parent.width - (jobCancel.visible ? jobCancel.width + parent.spacing : 0)
+                        textFormat: Text.PlainText
+                        text: jobRow.job.title !== "" ? jobRow.job.title : jobRow.job.url
+                        color: root.contentForeground
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.body
+                        font.bold: true
+                        elide: Text.ElideRight
+                        anchors.verticalCenter: parent.verticalCenter
+                      }
+                      Button {
+                        id: jobCancel
+                        visible: jobRow.job.status === "running" || jobRow.job.status === "queued"
+                        text: strings.t("panel.cancel")
+                        foreground: root.contentForeground
+                        accent: root.accentColor
+                        fontFamily: root.contentFontFamily
+                        fontSize: Style.font.bodySmall
+                        horizontalPadding: Style.space(8)
+                        verticalPadding: Style.space(2)
+                        bordered: true
+                        onClicked: jobRow.job.cancel()
+                      }
+                    }
+
+                    Text {
+                      width: parent.width
+                      textFormat: Text.PlainText
+                      text: jobRow.job.formatLabel
+                      color: root.mutedColor
+                      font.family: root.contentFontFamily
+                      font.pixelSize: Style.font.caption
+                      elide: Text.ElideRight
+                    }
+
+                    Rectangle {
+                      visible: jobRow.job.status === "running" || jobRow.job.status === "queued"
+                      width: parent.width
+                      height: Style.space(4)
+                      radius: Math.min(3, Style.cornerRadius)
+                      color: Util.alpha(root.contentForeground, 0.15)
+
+                      Rectangle {
+                        width: parent.width * (jobRow.job.status === "running"
+                               ? Math.max(0, Math.min(100, jobRow.job.percent)) / 100 : 0)
+                        height: parent.height
+                        radius: parent.radius
+                        color: root.accentColor
+                      }
+                    }
+
+                    Row {
+                      visible: jobRow.job.status === "running"
+                      spacing: Style.space(10)
+
+                      Text {
+                        textFormat: Text.PlainText
+                        text: strings.t("panel.percent").arg(Commons.I18n.formatNumber(Math.round(jobRow.job.percent)))
+                        color: root.accentColor
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.bodySmall
+                        font.bold: true
+                      }
+                      Text {
+                        textFormat: Text.PlainText
+                        visible: jobRow.job.downloadedBytes > 0
+                        text: root.jobSizeText(jobRow.job)
+                        color: root.mutedColor
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.bodySmall
+                      }
+                      Text {
+                        textFormat: Text.PlainText
+                        visible: jobRow.job.speedBytes > 0
+                        text: strings.t("panel.speed").arg(root.sizeText(jobRow.job.speedBytes, false))
+                        color: root.mutedColor
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.bodySmall
+                      }
+                      Text {
+                        textFormat: Text.PlainText
+                        visible: jobRow.job.etaSeconds >= 0
+                        text: strings.t("panel.eta").arg(Model.formatDuration(jobRow.job.etaSeconds))
+                        color: root.mutedColor
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.bodySmall
+                      }
+                    }
+
+                    Text {
+                      width: parent.width
+                      visible: jobRow.job.status !== "running" && text !== ""
+                      textFormat: Text.PlainText
+                      text: {
+                        root.jobsRevision
+                        return root.jobStateText(jobRow.job)
+                      }
+                      color: jobRow.job.status === "error" ? Commons.Color.urgent
+                           : jobRow.job.status === "done" ? root.accentColor
+                           : root.mutedColor
+                      font.family: root.contentFontFamily
+                      font.pixelSize: Style.font.bodySmall
+                      wrapMode: Text.Wrap
+                    }
+                  }
+                }
+              }
+            }
+          }
+
           // ---- Idle empty state.
           Text {
             width: parent.width
-            visible: !root.info && !root.scanning && !root.downloading
+            visible: !root.info && !root.scanning && root.jobs.length === 0
             textFormat: Text.PlainText
             text: strings.t("panel.emptyHint")
             color: root.mutedColor
@@ -616,116 +1075,10 @@ Panel {
             wrapMode: Text.Wrap
           }
 
-          // ---- Downloading view.
-          Column {
-            width: parent.width
-            visible: root.downloading
-            spacing: Style.space(10)
-
-            Text {
-              width: parent.width
-              textFormat: Text.PlainText
-              text: root.info ? root.info.title : ""
-              color: root.contentForeground
-              font.family: root.contentFontFamily
-              font.pixelSize: Style.font.subtitle
-              elide: Text.ElideRight
-            }
-            Text {
-              textFormat: Text.PlainText
-              text: strings.t("panel.downloading")
-              color: root.mutedColor
-              font.family: root.contentFontFamily
-              font.pixelSize: Style.font.bodySmall
-            }
-
-            Rectangle {
-              width: parent.width
-              height: Style.space(6)
-              radius: Math.min(4, Style.cornerRadius)
-              color: Util.alpha(root.contentForeground, 0.15)
-
-              Rectangle {
-                width: parent.width * Math.max(0, Math.min(100, root.percent)) / 100
-                height: parent.height
-                radius: parent.radius
-                color: root.accentColor
-              }
-            }
-
-            Row {
-              width: parent.width
-              spacing: Style.space(12)
-
-              Text {
-                textFormat: Text.PlainText
-                text: strings.t("panel.percent").arg(Commons.I18n.formatNumber(Math.round(root.percent)))
-                color: root.accentColor
-                font.family: root.contentFontFamily
-                font.pixelSize: Style.font.subtitle
-                font.bold: true
-              }
-              Text {
-                textFormat: Text.PlainText
-                visible: root.downloadedBytes > 0
-                text: {
-                  var done = root.sizeText(root.downloadedBytes, false)
-                  var all = root.totalBytes > 0 ? root.sizeText(root.totalBytes, false) : ""
-                  return all !== "" ? done + " / " + all : done
-                }
-                color: root.mutedColor
-                font.family: root.contentFontFamily
-                font.pixelSize: Style.font.bodySmall
-                anchors.verticalCenter: parent.verticalCenter
-              }
-              Text {
-                textFormat: Text.PlainText
-                visible: root.speedBytes > 0
-                text: strings.t("panel.speed").arg(root.sizeText(root.speedBytes, false))
-                color: root.mutedColor
-                font.family: root.contentFontFamily
-                font.pixelSize: Style.font.bodySmall
-                anchors.verticalCenter: parent.verticalCenter
-              }
-              Text {
-                textFormat: Text.PlainText
-                visible: root.etaSeconds >= 0
-                text: strings.t("panel.eta").arg(Model.formatDuration(root.etaSeconds))
-                color: root.mutedColor
-                font.family: root.contentFontFamily
-                font.pixelSize: Style.font.bodySmall
-                anchors.verticalCenter: parent.verticalCenter
-              }
-            }
-
-            Row {
-              anchors.right: parent.right
-              spacing: Style.space(8)
-
-              Text {
-                textFormat: Text.PlainText
-                text: strings.t("panel.cancelHint")
-                color: root.mutedColor
-                font.family: root.contentFontFamily
-                font.pixelSize: Style.font.caption
-                anchors.verticalCenter: parent.verticalCenter
-              }
-              Button {
-                text: strings.t("panel.cancel")
-                foreground: root.contentForeground
-                accent: root.accentColor
-                fontFamily: root.contentFontFamily
-                bordered: true
-                hasCursor: true
-                onClicked: root.cancelDownload()
-              }
-            }
-          }
-
           // ---- The scan result and download form.
           Column {
             width: parent.width
-            visible: root.info !== null && !root.downloading && !root.scanning
+            visible: root.info !== null && !root.scanning
             spacing: Style.space(12)
 
             Column {
@@ -932,7 +1285,24 @@ Panel {
                 font.family: root.contentFontFamily
                 font.pixelSize: Style.font.bodySmall
               }
+              TrimRange {
+                id: trimRange
+                width: parent.width
+                visible: root.hasDuration
+                duration: root.hasDuration ? root.info.duration : 0
+                startSeconds: root.trimStart
+                endSeconds: root.trimEnd
+                foreground: root.contentForeground
+                accent: root.accentColor
+                fontFamily: root.contentFontFamily
+                keyHandler: function(event) { root.handleFieldKey(event, "trim") }
+                onRangeChanged: function(start, end) {
+                  root.trimStart = start
+                  root.trimEnd = end
+                }
+              }
               Row {
+                visible: !root.hasDuration
                 spacing: Style.space(8)
 
                 TextField {
@@ -976,7 +1346,7 @@ Panel {
               Text {
                 width: parent.width
                 textFormat: Text.PlainText
-                text: strings.t("panel.trimHint")
+                text: root.hasDuration ? strings.t("panel.trimSliderHint") : strings.t("panel.trimHint")
                 color: root.mutedColor
                 font.family: root.contentFontFamily
                 font.pixelSize: Style.font.caption
@@ -984,7 +1354,7 @@ Panel {
               }
             }
 
-            // ---- Output folder.
+            // ---- Output folder with path autocomplete.
             Column {
               width: parent.width
               spacing: Style.space(5)
@@ -1005,6 +1375,78 @@ Panel {
                 activeFocusOnTab: true
                 inputMethodHints: Qt.ImhNoPredictiveText
                 Keys.onPressed: function(event) { root.handleFieldKey(event, "folder") }
+                onTextChanged: {
+                  if (!activeFocus || root.suppressFolderQuery) return
+                  root.clearFolderSuggestions()
+                  folderDebounce.restart()
+                }
+                onActiveFocusChanged: {
+                  if (activeFocus) folderDebounce.restart()
+                  else folderDebounce.stop()
+                }
+              }
+              Column {
+                width: parent.width
+                visible: root.folderSuggestions.length > 0
+                spacing: Style.space(2)
+
+                Repeater {
+                  model: root.folderSuggestions
+
+                  Rectangle {
+                    id: suggestionRow
+                    required property var modelData
+                    required property int index
+
+                    width: parent ? parent.width : 0
+                    height: suggestionText.implicitHeight + Style.space(8)
+                    radius: Style.cornerRadius
+                    color: index === root.folderSuggestionIndex
+                           ? Style.selectedFillFor(root.contentForeground, root.accentColor)
+                           : suggestionMouse.containsMouse
+                             ? Style.hoverFillFor(root.contentForeground, root.accentColor)
+                             : "transparent"
+
+                    Text {
+                      id: suggestionText
+                      anchors.left: parent.left
+                      anchors.leftMargin: Style.space(8)
+                      anchors.right: parent.right
+                      anchors.rightMargin: Style.space(8)
+                      anchors.verticalCenter: parent.verticalCenter
+                      textFormat: Text.PlainText
+                      text: suggestionRow.modelData.name
+                      color: suggestionRow.index === root.folderSuggestionIndex
+                             ? Style.selectedStateColor(root.contentForeground, root.accentColor)
+                             : root.contentForeground
+                      font.family: root.contentFontFamily
+                      font.pixelSize: Style.font.bodySmall
+                      elide: Text.ElideRight
+                    }
+
+                    MouseArea {
+                      id: suggestionMouse
+                      anchors.fill: parent
+                      hoverEnabled: true
+                      preventStealing: true
+                      cursorShape: Qt.PointingHandCursor
+                      onContainsMouseChanged: if (containsMouse) root.folderSuggestionIndex = suggestionRow.index
+                      onPressed: {
+                        root.folderSuggestionIndex = suggestionRow.index
+                        root.acceptFolderSuggestion(suggestionRow.index)
+                      }
+                    }
+                  }
+                }
+              }
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: strings.t("panel.folderHint")
+                color: root.mutedColor
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
               }
             }
 
@@ -1032,8 +1474,8 @@ Panel {
                 bordered: true
                 selected: true
                 hasCursor: true
-                enabled: !root.scanning && !root.downloading && !root.missingYtdlp && !root.missingFfmpeg
-                onClicked: root.download()
+                enabled: !root.scanning && !root.missingYtdlp && !root.missingFfmpeg
+                onClicked: root.queueDownload()
               }
             }
           }
