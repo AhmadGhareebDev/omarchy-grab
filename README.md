@@ -55,6 +55,14 @@ Then click the download icon on the bar (or summon it from your keyboard, e.g. `
 | `C` | cancel the running download |
 | `Esc` | close the panel (downloads keep running) |
 
+## Remove
+
+```sh
+omarchy plugin remove ahmad.grab
+```
+
+This removes the plugin folder and takes the widget off the bar. Nothing else is written by Grab except the downloaded files you asked for.
+
 ### Settings
 
 Set the default output folder with the bar setting:
