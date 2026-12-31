@@ -13,6 +13,9 @@ var MAX_DIR = 1024
 // marker keeps our lines apart from anything else yt-dlp prints.
 var PROGRESS_TEMPLATE = "GRAB|%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s"
 var FILE_MARKER = "GRABFILE|"
+// Compatibility-first "best": H.264 + AAC, then H.264 + any audio, then VP9,
+// then whatever yt-dlp would pick on its own (which can be AV1).
+var BEST_SELECTOR = "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[vcodec^=avc1]+bestaudio/bestvideo[vcodec^=vp9]+bestaudio[acodec^=mp4a]/bestvideo[vcodec^=vp9]+bestaudio/bestvideo+bestaudio/best"
 
 function cleanText(value, maxLength) {
   var text = String(value === undefined || value === null ? "" : value)
@@ -293,13 +296,16 @@ function buildDownloadArgs(opts) {
               "-P", dir, "-o", "%(title)s [%(id)s].%(ext)s"]
 
   if (mode === "best") {
-    args.push("-f", "bestvideo+bestaudio/best")
+    // Prefer H.264 video with AAC audio (an MP4 every player decodes) over
+    // yt-dlp's default pick, which is often AV1 and plays black in many
+    // players. Higher-resolution VP9, then anything, are the fallbacks.
+    args.push("-f", BEST_SELECTOR)
   } else if (mode === "audio") {
     args.push("-f", "bestaudio/best", "-x", "--audio-format", "mp3", "--audio-quality", "0")
   } else if (mode === "quality") {
     var id = String(o.formatId || "")
     if (!validFormatId(id)) return { ok: false, code: "format" }
-    args.push("-f", o.needsAudio ? id + "+bestaudio/" + id : id)
+    args.push("-f", o.needsAudio ? id + "+bestaudio[acodec^=mp4a]/" + id + "+bestaudio/" + id : id)
   } else {
     return { ok: false, code: "mode" }
   }

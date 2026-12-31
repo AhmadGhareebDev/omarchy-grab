@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs"
 
 const source = readFileSync(new URL("../Model.js", import.meta.url), "utf8")
 // Evaluate in this realm so the returned objects and arrays compare directly.
-const Model = new Function(source.replace(/^\.pragma library\s*$/m, "") + "\n;return ({normalizeUrl, looksLikeUrl, normalizeDir, parseInfo, videoChoices, formatDuration, formatSize, parseTime, buildSection, buildScanArgs, buildDownloadArgs, parseProgress, parseFile, cleanError, validFormatId, PROGRESS_TEMPLATE})")()
+const Model = new Function(source.replace(/^\.pragma library\s*$/m, "") + "\n;return ({normalizeUrl, looksLikeUrl, normalizeDir, parseInfo, videoChoices, formatDuration, formatSize, parseTime, buildSection, buildScanArgs, buildDownloadArgs, parseProgress, parseFile, cleanError, validFormatId, PROGRESS_TEMPLATE, BEST_SELECTOR})")()
 
 let passed = 0
 function test(name, fn) {
@@ -161,7 +161,7 @@ test("buildDownloadArgs builds best, audio and quality downloads", () => {
   assert.equal(best.args[best.args.length - 2], "--")
   assert.ok(best.args.includes("-P"))
   assert.equal(best.args[best.args.indexOf("-P") + 1], "/home/u/Videos")
-  assert.equal(best.args[best.args.indexOf("-f") + 1], "bestvideo+bestaudio/best")
+  assert.equal(best.args[best.args.indexOf("-f") + 1], Model.BEST_SELECTOR)
   assert.ok(best.args.includes("--no-simulate"))
   assert.ok(best.args.includes("--progress"))
   assert.ok(!best.args.includes("--download-sections"))
@@ -175,7 +175,7 @@ test("buildDownloadArgs builds best, audio and quality downloads", () => {
 
   const quality = Model.buildDownloadArgs({ ...base, mode: "quality", formatId: "137", needsAudio: true })
   assert.equal(quality.ok, true)
-  assert.equal(quality.args[quality.args.indexOf("-f") + 1], "137+bestaudio/137")
+  assert.equal(quality.args[quality.args.indexOf("-f") + 1], "137+bestaudio[acodec^=mp4a]/137+bestaudio/137")
   const progressive = Model.buildDownloadArgs({ ...base, mode: "quality", formatId: "18", needsAudio: false })
   assert.equal(progressive.args[progressive.args.indexOf("-f") + 1], "18")
   assert.equal(Model.buildDownloadArgs({ ...base, mode: "quality", formatId: "137; rm -rf /", needsAudio: true }).code, "format")
