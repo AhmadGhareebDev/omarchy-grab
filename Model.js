@@ -8,6 +8,8 @@ var MAX_FORMATS = 500
 var MAX_CHOICES = 30
 var MAX_URL = 2048
 var MAX_DIR = 1024
+var MAX_FOLDER_OUTPUT = 256 * 1024
+var MAX_SUGGESTIONS = 30
 
 // The progress template yt-dlp fills in for each update line. The GRAB
 // marker keeps our lines apart from anything else yt-dlp prints.
@@ -51,6 +53,72 @@ function normalizeDir(value, home) {
   dir = dir.replace(/\/{2,}/g, "/")
   while (dir.length > 1 && dir.charAt(dir.length - 1) === "/") dir = dir.slice(0, -1)
   return dir
+}
+
+// Splits what the user typed in the folder field into the directory to list
+// and the prefix to match, keeping the typed base (absolute or ~/) so a chosen
+// suggestion can be written back in the same form.
+function parseFolderQuery(value, home) {
+  var text = String(value === undefined || value === null ? "" : value)
+  if (text === "" || text.length > MAX_DIR) return { ok: false }
+  if (/[\u0000-\u001f\u007f]/.test(text)) return { ok: false }
+  var homeDir = String(home || "")
+  var expanded = text
+  var base = ""
+  if (text === "~") {
+    if (homeDir === "") return { ok: false }
+    expanded = homeDir + "/"
+    base = "~/"
+  } else if (text.indexOf("~/") === 0) {
+    expanded = homeDir + text.slice(1)
+  }
+  if (expanded.length === 0 || expanded.charAt(0) !== "/") return { ok: false }
+  var slash = expanded.lastIndexOf("/")
+  var dir = expanded.slice(0, slash)
+  var prefix = slash === expanded.length - 1 ? "" : expanded.slice(slash + 1)
+  if (dir === "") dir = "/"
+  dir = dir.replace(/\/{2,}/g, "/")
+  if (dir.length > MAX_DIR) return { ok: false }
+  if (base === "") {
+    var typedSlash = text.lastIndexOf("/")
+    base = typedSlash >= 0 ? text.slice(0, typedSlash + 1) : ""
+  }
+  if (base === "" || base.charAt(base.length - 1) !== "/") return { ok: false }
+  return { ok: true, dir: dir, prefix: prefix, base: base }
+}
+
+function buildFolderListArgs(dir) {
+  var clean = String(dir === undefined || dir === null ? "" : dir)
+  if (clean === "" || clean.length > MAX_DIR) return null
+  if (/[\u0000-\u001f\u007f]/.test(clean)) return null
+  if (clean.charAt(0) !== "/") return null
+  clean = clean.replace(/\/{2,}/g, "/")
+  return ["ls", "-1p", "--", clean]
+}
+
+// Reads `ls -1p` output: only directory entries (ending in /) that share the
+// typed prefix, capped and de-duplicated.
+function folderSuggestions(output, query, limit) {
+  if (!query || !query.ok) return []
+  var text = String(output || "")
+  if (text.length > MAX_FOLDER_OUTPUT) text = text.slice(0, MAX_FOLDER_OUTPUT)
+  var lines = text.split(/\r?\n/)
+  var max = Number(limit)
+  if (!isFinite(max) || max <= 0 || max > MAX_SUGGESTIONS) max = MAX_SUGGESTIONS
+  var seen = {}
+  var out = []
+  for (var i = 0; i < lines.length && out.length < max; i++) {
+    var line = lines[i]
+    if (line.length < 2 || line.charAt(line.length - 1) !== "/") continue
+    var name = line.slice(0, -1)
+    if (name === "." || name === ".." || name.length > 120) continue
+    if (/[\u0000-\u001f\u007f]/.test(name)) continue
+    if (query.prefix !== "" && name.indexOf(query.prefix) !== 0) continue
+    if (seen[name]) continue
+    seen[name] = true
+    out.push({ name: name, completion: query.base + name + "/" })
+  }
+  return out
 }
 
 function validFormatId(id) {
@@ -350,6 +418,10 @@ function parseFile(line) {
   if (path.length === 0 || path.length > 4096) return ""
   if (/[\u0000-\u001f\u007f]/.test(path)) return ""
   return path
+}
+
+function isUnsupportedUrlError(detail) {
+  return /^(?:ERROR:\s*)?unsupported url\b/i.test(String(detail || "").trim())
 }
 
 function cleanError(stderr) {

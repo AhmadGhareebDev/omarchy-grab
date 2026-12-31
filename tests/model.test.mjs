@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs"
 
 const source = readFileSync(new URL("../Model.js", import.meta.url), "utf8")
 // Evaluate in this realm so the returned objects and arrays compare directly.
-const Model = new Function(source.replace(/^\.pragma library\s*$/m, "") + "\n;return ({normalizeUrl, looksLikeUrl, normalizeDir, parseInfo, videoChoices, formatDuration, formatSize, parseTime, buildSection, buildScanArgs, buildDownloadArgs, parseProgress, parseFile, cleanError, validFormatId, PROGRESS_TEMPLATE, BEST_SELECTOR})")()
+const Model = new Function(source.replace(/^\.pragma library\s*$/m, "") + "\n;return ({normalizeUrl, looksLikeUrl, normalizeDir, parseFolderQuery, buildFolderListArgs, folderSuggestions, parseInfo, videoChoices, formatDuration, formatSize, parseTime, buildSection, buildScanArgs, buildDownloadArgs, parseProgress, parseFile, cleanError, isUnsupportedUrlError, validFormatId, PROGRESS_TEMPLATE, BEST_SELECTOR})")()
 
 let passed = 0
 function test(name, fn) {
@@ -230,6 +230,52 @@ test("validFormatId only allows the characters yt-dlp ids use", () => {
   assert.equal(Model.validFormatId("137+140"), false)
   assert.equal(Model.validFormatId(""), false)
   assert.equal(Model.validFormatId("a b"), false)
+})
+
+test("parseFolderQuery splits typed paths, expands ~ and ignores plain names", () => {
+  assert.deepEqual(Model.parseFolderQuery("/tmp/op", "/home/u"), { ok: true, dir: "/tmp", prefix: "op", base: "/tmp/" })
+  assert.deepEqual(Model.parseFolderQuery("/tmp/op/", "/home/u"), { ok: true, dir: "/tmp/op", prefix: "", base: "/tmp/op/" })
+  assert.deepEqual(Model.parseFolderQuery("/", "/home/u"), { ok: true, dir: "/", prefix: "", base: "/" })
+  assert.deepEqual(Model.parseFolderQuery("~/Do", "/home/u"), { ok: true, dir: "/home/u", prefix: "Do", base: "~/" })
+  assert.deepEqual(Model.parseFolderQuery("~", "/home/u"), { ok: true, dir: "/home/u", prefix: "", base: "~/" })
+  assert.equal(Model.parseFolderQuery("Videos", "/home/u").ok, false)
+  assert.equal(Model.parseFolderQuery("", "/home/u").ok, false)
+  assert.equal(Model.parseFolderQuery("/tmp/a\nb", "/home/u").ok, false)
+  assert.equal(Model.parseFolderQuery("~", "").ok, false)
+  assert.equal(Model.parseFolderQuery("/" + "a".repeat(2000), "/home/u").ok, false)
+})
+
+test("buildFolderListArgs only passes absolute directories as arguments", () => {
+  assert.deepEqual(Model.buildFolderListArgs("/tmp/a"), ["ls", "-1p", "--", "/tmp/a"])
+  assert.deepEqual(Model.buildFolderListArgs("/tmp//a"), ["ls", "-1p", "--", "/tmp/a"])
+  assert.equal(Model.buildFolderListArgs(""), null)
+  assert.equal(Model.buildFolderListArgs("relative"), null)
+  assert.equal(Model.buildFolderListArgs("--help"), null)
+  assert.equal(Model.buildFolderListArgs("/tmp/a\nb"), null)
+  assert.equal(Model.buildFolderListArgs("/" + "a".repeat(2000)), null)
+})
+
+test("folderSuggestions keeps only matching directories and builds completions", () => {
+  const q = Model.parseFolderQuery("/home/u/Do", "/home/u")
+  const out = "Desktop/\nDocuments/\nDownloads/\nnotes.txt\nDown\n..\n./\n"
+  assert.deepEqual(Model.folderSuggestions(out, q), [
+    { name: "Documents", completion: "/home/u/Documents/" },
+    { name: "Downloads", completion: "/home/u/Downloads/" }
+  ])
+  const tilde = Model.parseFolderQuery("~/Vo", "/home/u")
+  assert.deepEqual(Model.folderSuggestions("Videos/\nVod/\n", tilde), [
+    { name: "Vod", completion: "~/Vod/" }
+  ])
+  assert.equal(Model.folderSuggestions("Downloads/\n", { ok: false }).length, 0)
+  assert.equal(Model.folderSuggestions("Downloads/\n", Model.parseFolderQuery("/", "/home/u"), 1).length, 1)
+  assert.deepEqual(Model.folderSuggestions("bad\u0001/\n", Model.parseFolderQuery("/", "/home/u")), [])
+})
+
+test("isUnsupportedUrlError spots yt-dlp's unsupported site error", () => {
+  assert.equal(Model.isUnsupportedUrlError("Unsupported URL: https://example.com/page"), true)
+  assert.equal(Model.isUnsupportedUrlError("ERROR: unsupported url"), true)
+  assert.equal(Model.isUnsupportedUrlError("[youtube] Video unavailable"), false)
+  assert.equal(Model.isUnsupportedUrlError(""), false)
 })
 
 console.log(`Model: ${passed} tests passed`)
