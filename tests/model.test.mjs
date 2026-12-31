@@ -189,6 +189,26 @@ test("buildDownloadArgs applies the trim section", () => {
   assert.ok(result.args.includes("--force-keyframes-at-cuts"))
 })
 
+test("buildDownloadArgs adds subtitles and SponsorBlock options", () => {
+  const base = { url: "https://example.com/v", dir: "/tmp", mode: "best" }
+  const plain = Model.buildDownloadArgs(base)
+  assert.ok(!plain.args.includes("--write-subs"))
+  assert.ok(!plain.args.includes("--sponsorblock-remove"))
+
+  const extras = Model.buildDownloadArgs({ ...base, subtitles: true, sponsorblock: true })
+  assert.ok(extras.args.includes("--write-subs"))
+  assert.ok(extras.args.includes("--write-auto-subs"))
+  assert.equal(extras.args[extras.args.indexOf("--sub-langs") + 1], "en.*,en")
+  assert.ok(extras.args.includes("--embed-subs"))
+  assert.equal(extras.args[extras.args.indexOf("--convert-subs") + 1], "srt")
+  assert.equal(extras.args[extras.args.indexOf("--sponsorblock-remove") + 1], "sponsor")
+
+  const audio = Model.buildDownloadArgs({ ...base, mode: "audio", subtitles: true, sponsorblock: true })
+  assert.ok(!audio.args.includes("--write-subs"))
+  assert.ok(!audio.args.includes("--embed-subs"))
+  assert.ok(audio.args.includes("--sponsorblock-remove"))
+})
+
 test("buildDownloadArgs reports invalid fields as codes", () => {
   const base = { url: "https://example.com/v", dir: "/tmp", mode: "best" }
   assert.equal(Model.buildDownloadArgs({ ...base, url: "no" }).code, "url")

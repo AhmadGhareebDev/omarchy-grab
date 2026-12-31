@@ -378,6 +378,16 @@ function buildDownloadArgs(opts) {
     return { ok: false, code: "mode" }
   }
 
+  if (o.subtitles === true && mode !== "audio") {
+    // English subtitles: manual or auto-generated, converted to SRT and
+    // embedded in the container; a sidecar is kept when embedding is not
+    // possible.
+    args.push("--write-subs", "--write-auto-subs", "--sub-langs", "en.*,en",
+              "--convert-subs", "srt", "--embed-subs")
+  }
+  if (o.sponsorblock === true)
+    args.push("--sponsorblock-remove", "sponsor")
+
   if (section.section !== "") args.push("--download-sections", section.section, "--force-keyframes-at-cuts")
   args.push("--", url)
   return { ok: true, args: args, section: section.section, dir: dir }
