@@ -83,8 +83,8 @@ BarWidget {
     // A vertical bar has only the icon's width, so the percentage stays in
     // the tooltip there; the horizontal bar shows it beside the glyph.
     text: root.downloading && !root.vertical
-          ? "󰇚 " + strings.t("panel.percent").arg(Commons.I18n.formatNumber(Math.round(root.percent)))
-          : "󰇚"
+          ? " " + strings.t("panel.percent").arg(Commons.I18n.formatNumber(Math.round(root.percent)))
+          : ""
     active: root.downloading
     tooltipText: root.downloading
                  ? (root.activeCount > 1
