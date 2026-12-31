@@ -24,7 +24,7 @@ To be upfront: Grab is a small front-end around `yt-dlp`. It does not download a
 ## Install
 
 ```sh
-git clone <repo-url> ~/.config/omarchy/plugins/ahmad.grab
+git clone https://github.com/AhmadGhareebDev/omarchy-grab ~/.config/omarchy/plugins/ahmad.grab
 omarchy bar put ahmad.grab --section right
 ```
 
