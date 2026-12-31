@@ -39,6 +39,8 @@ Panel {
   property var info: null
   property string mode: "best"
   property int qualityIndex: 0
+  property bool subtitles: false
+  property bool sponsorblock: false
   property real trimStart: 0
   property real trimEnd: 0
   property var folderSuggestions: []
@@ -450,7 +452,9 @@ Panel {
       needsAudio: choice ? choice.needsAudio : false,
       start: startText,
       end: endText,
-      duration: root.info.duration
+      duration: root.info.duration,
+      subtitles: root.subtitles,
+      sponsorblock: root.sponsorblock
     })
     if (!built.ok) {
       root.setError("panel.error." + built.code, "")
@@ -464,6 +468,8 @@ Panel {
                  : (choice ? choice.label : strings.t("panel.modeQuality"))
     var labelParts = [modeLabel]
     if (built.section !== "") labelParts.push(strings.t("panel.trimmed"))
+    if (root.subtitles && root.mode !== "audio") labelParts.push(strings.t("panel.subtitled"))
+    if (root.sponsorblock) labelParts.push(strings.t("panel.sponsorsSkipped"))
     var job = jobComponent.createObject(root, {
       jobId: root.nextJobId,
       url: url,
@@ -650,6 +656,16 @@ Panel {
     }
   }
 
+  function toggleSubtitles() {
+    if (root.scanning || !root.info || root.mode === "audio") return
+    root.subtitles = !root.subtitles
+  }
+
+  function toggleSponsorblock() {
+    if (root.scanning || !root.info) return
+    root.sponsorblock = !root.sponsorblock
+  }
+
   function setMode(next) {
     if (root.scanning || !root.info) return
     if (next === "quality" && (!root.info.choices || root.info.choices.length === 0)) return
@@ -688,6 +704,8 @@ Panel {
     if (key === "b") root.setMode("best")
     else if (key === "a") root.setMode("audio")
     else if (key === "q") root.setMode("quality")
+    else if (key === "t") root.toggleSubtitles()
+    else if (key === "p") root.toggleSponsorblock()
     else if (key === "s") root.scan()
   }
 
@@ -1166,6 +1184,38 @@ Panel {
                 font.family: root.contentFontFamily
                 font.pixelSize: Style.font.bodySmall
                 wrapMode: Text.Wrap
+              }
+
+              Row {
+                spacing: Style.space(6)
+
+                Button {
+                  text: strings.t("panel.subtitles")
+                  foreground: root.contentForeground
+                  accent: root.accentColor
+                  fontFamily: root.contentFontFamily
+                  fontSize: Style.font.bodySmall
+                  horizontalPadding: Style.space(8)
+                  verticalPadding: Style.space(2)
+                  bordered: true
+                  enabled: root.mode !== "audio"
+                  selected: root.subtitles && root.mode !== "audio"
+                  hasCursor: root.subtitles && root.mode !== "audio"
+                  onClicked: root.toggleSubtitles()
+                }
+                Button {
+                  text: strings.t("panel.sponsors")
+                  foreground: root.contentForeground
+                  accent: root.accentColor
+                  fontFamily: root.contentFontFamily
+                  fontSize: Style.font.bodySmall
+                  horizontalPadding: Style.space(8)
+                  verticalPadding: Style.space(2)
+                  bordered: true
+                  selected: root.sponsorblock
+                  hasCursor: root.sponsorblock
+                  onClicked: root.toggleSponsorblock()
+                }
               }
             }
 
