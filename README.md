@@ -23,9 +23,16 @@ To be upfront: Grab is a small front-end around `yt-dlp`. It does not download a
 
 ## Install
 
+Omarchy installs shell plugins straight from git; the repo root is the plugin folder:
+
 ```sh
-git clone https://github.com/AhmadGhareebDev/omarchy-grab ~/.config/omarchy/plugins/ahmad.grab
-omarchy bar put ahmad.grab --section right
+omarchy plugin add https://github.com/AhmadGhareebDev/omarchy-grab.git --enable
+```
+
+That clones the repo to `~/.config/omarchy/plugins/ahmad.grab`, validates it and enables it on the bar. To update later:
+
+```sh
+omarchy plugin update ahmad.grab
 ```
 
 Then click the download icon on the bar (or summon it from your keyboard, e.g. `omarchy-shell shell summon ahmad.grab '{}'`).
