@@ -277,6 +277,40 @@ function pickThumbnail(data) {
   return best
 }
 
+// Simple case-insensitive filter for the Quality list. Every whitespace-
+// separated token must appear somewhere in the row's label, container,
+// codec or frame rate, so "1080 mp4", "vp9" and "60fps" all work.
+function filterChoices(choices, query) {
+  var list = Array.isArray(choices) ? choices : []
+  var text = String(query === undefined || query === null ? "" : query).trim().toLowerCase()
+  if (text === "") return list.slice()
+  var tokens = text.split(/\s+/)
+  var out = []
+  for (var i = 0; i < list.length; i++) {
+    var c = list[i]
+    if (!c) continue
+    var height = Number(c.height)
+    var haystack = [
+      String(c.label || ""),
+      String(c.ext || ""),
+      String(c.codec || ""),
+      height > 0 ? height + "p" : "",
+      height === 2160 ? "4k" : "",
+      height === 1440 ? "2k" : "",
+      Number(c.fps) > 0 ? c.fps + "fps " + c.fps + " fps" : ""
+    ].join(" ").toLowerCase()
+    var match = true
+    for (var j = 0; j < tokens.length; j++) {
+      if (tokens[j] !== "" && haystack.indexOf(tokens[j]) < 0) {
+        match = false
+        break
+      }
+    }
+    if (match) out.push(c)
+  }
+  return out
+}
+
 function parseInfo(raw) {
   var text = String(raw || "")
   if (text.length > MAX_INFO_CHARS) return { ok: false, code: "tooLarge" }

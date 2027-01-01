@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs"
 
 const source = readFileSync(new URL("../Model.js", import.meta.url), "utf8")
 // Evaluate in this realm so the returned objects and arrays compare directly.
-const Model = new Function(source.replace(/^\.pragma library\s*$/m, "") + "\n;return ({normalizeUrl, looksLikeUrl, normalizeDir, parseFolderQuery, buildFolderListArgs, folderSuggestions, parseInfo, pickThumbnail, videoChoices, formatDuration, formatSize, parseTime, buildSection, buildScanArgs, buildDownloadArgs, parseProgress, parseFile, cleanError, isUnsupportedUrlError, classifyYtdlpError, pathToFileUrl, validFormatId, PROGRESS_TEMPLATE, BEST_SELECTOR})")()
+const Model = new Function(source.replace(/^\.pragma library\s*$/m, "") + "\n;return ({normalizeUrl, looksLikeUrl, normalizeDir, parseFolderQuery, buildFolderListArgs, folderSuggestions, parseInfo, pickThumbnail, videoChoices, filterChoices, formatDuration, formatSize, parseTime, buildSection, buildScanArgs, buildDownloadArgs, parseProgress, parseFile, cleanError, isUnsupportedUrlError, classifyYtdlpError, pathToFileUrl, validFormatId, PROGRESS_TEMPLATE, BEST_SELECTOR})")()
 
 let passed = 0
 function test(name, fn) {
@@ -99,6 +99,25 @@ test("parseInfo unwraps a one-entry playlist and rejects bad input", () => {
   assert.equal(Model.parseInfo("{" + " ".repeat(9 * 1024 * 1024) + "}").code, "tooLarge")
   assert.equal(Model.parseInfo(JSON.stringify({ id: "abc" })).title, "abc")
   assert.equal(Model.parseInfo(JSON.stringify({ title: "Long", formats: [] })).choices.length, 0)
+})
+
+test("filterChoices matches resolution, codec, container and fps tokens", () => {
+  const choices = [
+    { height: 2160, label: "2160p AV1", ext: "mp4", codec: "AV1", fps: 60 },
+    { height: 1080, label: "1080p H.264", ext: "mp4", codec: "H.264", fps: 60 },
+    { height: 1080, label: "1080p VP9", ext: "webm", codec: "VP9", fps: 30 },
+    { height: 480, label: "480p H.264", ext: "mp4", codec: "H.264", fps: 30 }
+  ]
+  assert.equal(Model.filterChoices(choices, "").length, 4)
+  assert.equal(Model.filterChoices(choices, "  ").length, 4)
+  assert.deepEqual(Model.filterChoices(choices, "1080").map(c => c.label), ["1080p H.264", "1080p VP9"])
+  assert.deepEqual(Model.filterChoices(choices, "vp9").map(c => c.label), ["1080p VP9"])
+  assert.deepEqual(Model.filterChoices(choices, "webm").map(c => c.label), ["1080p VP9"])
+  assert.deepEqual(Model.filterChoices(choices, "1080 mp4").map(c => c.label), ["1080p H.264"])
+  assert.deepEqual(Model.filterChoices(choices, "4k").map(c => c.label), ["2160p AV1"])
+  assert.deepEqual(Model.filterChoices(choices, "60fps").map(c => c.label), ["2160p AV1", "1080p H.264"])
+  assert.equal(Model.filterChoices(choices, "nope").length, 0)
+  assert.equal(Model.filterChoices(null, "1080").length, 0)
 })
 
 test("pickThumbnail picks a safe http(s) preview from metadata", () => {
