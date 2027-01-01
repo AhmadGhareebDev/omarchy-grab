@@ -41,6 +41,7 @@ Panel {
   property int qualityIndex: 0
   property bool subtitles: false
   property bool sponsorblock: false
+  property bool extrasOpen: false
   property real trimStart: 0
   property real trimEnd: 0
   property var folderSuggestions: []
@@ -347,7 +348,8 @@ Panel {
     if (!root.urlFieldItem || String(root.urlFieldItem.text).trim() !== root.scannedUrl) return
     if (root.scanExitCode !== 0) {
       var detail = Model.cleanError(root.scanErrText)
-      if (Model.isUnsupportedUrlError(detail)) root.setError("panel.error.unsupportedSite", "")
+      var friendly = root.friendlyErrorKey(Model.classifyYtdlpError(detail))
+      if (friendly !== "") root.setError(friendly, "")
       else if (detail !== "") root.setError("panel.error.scanFailed", detail)
       else root.setError("panel.error.badJson", "")
       return
@@ -477,6 +479,7 @@ Panel {
       mode: root.mode,
       formatLabel: labelParts.join(" · "),
       trimmed: built.section !== "",
+      dir: built.dir,
       args: built.args,
       status: "queued"
     })
@@ -553,6 +556,26 @@ Panel {
     if (root.opened && root.urlFieldItem && !root.typing) root.urlFieldItem.forceActiveFocus()
   }
 
+  function friendlyErrorKey(kind) {
+    if (kind === "unsupported") return "panel.error.unsupportedSite"
+    if (kind === "signIn") return "panel.error.signIn"
+    if (kind === "private") return "panel.error.private"
+    if (kind === "geo") return "panel.error.geo"
+    if (kind === "rateLimit") return "panel.error.rateLimit"
+    if (kind === "formatUnavailable") return "panel.error.formatUnavailable"
+    if (kind === "unavailable") return "panel.error.unavailable"
+    if (kind === "network") return "panel.error.network"
+    return ""
+  }
+
+  function jobErrorText(job) {
+    var detail = job ? job.errorDetail : ""
+    var key = root.friendlyErrorKey(Model.classifyYtdlpError(detail))
+    if (key !== "") return strings.t(key)
+    if (detail !== "") return strings.t("panel.error.downloadFailed").arg(detail)
+    return strings.t("panel.error.downloadFailedPlain")
+  }
+
   function jobStateText(job) {
     if (!job) return ""
     if (job.status === "queued") return strings.t("panel.jobQueued")
@@ -560,11 +583,34 @@ Panel {
       return job.savedPath !== "" ? strings.t("panel.saved").arg(job.savedPath) : strings.t("panel.done")
     }
     if (job.status === "cancelled") return strings.t("panel.cancelled")
-    if (job.status === "error") {
-      return job.errorDetail !== "" ? strings.t("panel.error.downloadFailed").arg(job.errorDetail)
-                                    : strings.t("panel.error.downloadFailedPlain")
-    }
+    if (job.status === "error") return root.jobErrorText(job)
     return ""
+  }
+
+  function retryJob(job) {
+    if (!job || (job.status !== "error" && job.status !== "cancelled")) return
+    job.resetForRetry()
+    root.jobsRevision += 1
+    root.noticeKey = ""
+    root.pumpQueue()
+  }
+
+  function openPath(path) {
+    var url = Model.pathToFileUrl(path)
+    if (url === "" || !Qt.openUrlExternally(url)) {
+      root.setError("panel.error.openFailed", "")
+      return
+    }
+    root.errorKey = ""
+    root.errorDetail = ""
+  }
+
+  function openJobFile(job) {
+    if (job && job.savedPath !== "") root.openPath(job.savedPath)
+  }
+
+  function openJobFolder(job) {
+    if (job && job.dir !== "") root.openPath(job.dir)
   }
 
   function jobSizeText(job) {
@@ -658,11 +704,13 @@ Panel {
 
   function toggleSubtitles() {
     if (root.scanning || !root.info || root.mode === "audio") return
+    root.extrasOpen = true
     root.subtitles = !root.subtitles
   }
 
   function toggleSponsorblock() {
     if (root.scanning || !root.info) return
+    root.extrasOpen = true
     root.sponsorblock = !root.sponsorblock
   }
 
@@ -722,7 +770,6 @@ Panel {
   function qualityDetail(choice) {
     var parts = []
     if (choice.ext !== "") parts.push(choice.ext)
-    if (choice.codec !== "") parts.push(choice.codec)
     if (choice.fps > 0) parts.push(Commons.I18n.formatNumber(choice.fps) + " fps")
     var size = root.sizeText(choice.sizeBytes, true)
     if (size !== "") parts.push(size)
@@ -1075,6 +1122,49 @@ Panel {
                       font.pixelSize: Style.font.bodySmall
                       wrapMode: Text.Wrap
                     }
+
+                    Row {
+                      visible: jobRow.job.status === "error" || jobRow.job.status === "cancelled"
+                               || (jobRow.job.status === "done" && (jobRow.job.savedPath !== "" || jobRow.job.dir !== ""))
+                      spacing: Style.space(6)
+
+                      Button {
+                        visible: jobRow.job.status === "error" || jobRow.job.status === "cancelled"
+                        text: strings.t("panel.retry")
+                        foreground: root.contentForeground
+                        accent: root.accentColor
+                        fontFamily: root.contentFontFamily
+                        fontSize: Style.font.caption
+                        horizontalPadding: Style.space(8)
+                        verticalPadding: Style.space(2)
+                        bordered: true
+                        onClicked: root.retryJob(jobRow.job)
+                      }
+                      Button {
+                        visible: jobRow.job.status === "done" && jobRow.job.savedPath !== ""
+                        text: strings.t("panel.openFile")
+                        foreground: root.contentForeground
+                        accent: root.accentColor
+                        fontFamily: root.contentFontFamily
+                        fontSize: Style.font.caption
+                        horizontalPadding: Style.space(8)
+                        verticalPadding: Style.space(2)
+                        bordered: true
+                        onClicked: root.openJobFile(jobRow.job)
+                      }
+                      Button {
+                        visible: jobRow.job.status === "done" && jobRow.job.dir !== ""
+                        text: strings.t("panel.openFolder")
+                        foreground: root.contentForeground
+                        accent: root.accentColor
+                        fontFamily: root.contentFontFamily
+                        fontSize: Style.font.caption
+                        horizontalPadding: Style.space(8)
+                        verticalPadding: Style.space(2)
+                        bordered: true
+                        onClicked: root.openJobFolder(jobRow.job)
+                      }
+                    }
                   }
                 }
               }
@@ -1190,6 +1280,20 @@ Panel {
                 spacing: Style.space(6)
 
                 Button {
+                  text: root.extrasOpen ? strings.t("panel.extrasHide") : strings.t("panel.extrasShow")
+                  foreground: root.contentForeground
+                  accent: root.accentColor
+                  fontFamily: root.contentFontFamily
+                  fontSize: Style.font.bodySmall
+                  horizontalPadding: Style.space(8)
+                  verticalPadding: Style.space(2)
+                  bordered: true
+                  selected: root.extrasOpen
+                  hasCursor: root.extrasOpen
+                  onClicked: root.extrasOpen = !root.extrasOpen
+                }
+                Button {
+                  visible: root.extrasOpen
                   text: strings.t("panel.subtitles")
                   foreground: root.contentForeground
                   accent: root.accentColor
@@ -1204,6 +1308,7 @@ Panel {
                   onClicked: root.toggleSubtitles()
                 }
                 Button {
+                  visible: root.extrasOpen
                   text: strings.t("panel.sponsors")
                   foreground: root.contentForeground
                   accent: root.accentColor

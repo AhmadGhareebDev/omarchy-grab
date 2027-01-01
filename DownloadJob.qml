@@ -15,6 +15,7 @@ QtObject {
   property string mode: "best"
   property string formatLabel: ""
   property bool trimmed: false
+  property string dir: ""
   property var args: []
   property string status: "queued" // queued | running | done | cancelled | error
   property real percent: 0
@@ -52,6 +53,25 @@ QtObject {
     errText = ""
     proc.command = job.args
     proc.running = true
+    changed()
+  }
+
+  function resetForRetry() {
+    if (status !== "error" && status !== "cancelled") return
+    status = "queued"
+    percent = 0
+    downloadedBytes = 0
+    totalBytes = 0
+    speedBytes = 0
+    etaSeconds = -1
+    pendingFile = ""
+    savedPath = ""
+    errorDetail = ""
+    cancelRequested = false
+    exited = false
+    exitCode = 0
+    errClosed = false
+    errText = ""
     changed()
   }
 
