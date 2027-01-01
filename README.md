@@ -7,7 +7,7 @@ To be upfront: Grab is a small front-end around `yt-dlp`. It does not download a
 ## Features
 
 - Paste a link (a copied URL is offered automatically when the panel opens) and scan it with `yt-dlp`.
-- Shows the title, uploader and duration.
+- Shows the video thumbnail (when the site provides one), title, uploader and duration.
 - **Best** — best compatible video + audio, preferring H.264 + AAC in an MP4 so it plays everywhere (on YouTube that often means 1080p max). Use **Quality** if you want 1440p/4K or another codec; `ffmpeg` merges the chosen stream with the best audio.
 - **Audio** — best audio only, converted to MP3 with `ffmpeg`.
 - **Quality** — shows every available resolution and format family (H.264 MP4, VP9 WebM, AV1 MP4, etc.), with frame rate and approximate size. Picking one downloads that exact format (e.g. 480p really is 480p), merging the best audio with `ffmpeg` when the video stream has none.

@@ -117,6 +117,7 @@ Panel {
   }
 
   readonly property bool hasDuration: root.info !== null && root.info.duration >= 1
+  readonly property bool hasThumbnail: root.info !== null && root.info.thumbnail !== ""
   readonly property bool trimWhole: !root.hasDuration
       || (root.trimStart <= 0 && root.trimEnd >= Math.floor(root.info.duration))
   readonly property bool wantsSection: root.hasDuration
@@ -1189,37 +1190,72 @@ Panel {
             visible: root.info !== null && !root.scanning
             spacing: Style.space(12)
 
-            Column {
+            Row {
               width: parent.width
-              spacing: Style.space(3)
+              spacing: Style.space(10)
 
-              Text {
-                width: parent.width
-                textFormat: Text.PlainText
-                text: root.info ? root.info.title : ""
-                color: root.contentForeground
-                font.family: root.contentFontFamily
-                font.pixelSize: Style.font.title
-                font.bold: true
-                wrapMode: Text.Wrap
-                maximumLineCount: 2
-                elide: Text.ElideRight
-              }
-              Text {
-                width: parent.width
-                textFormat: Text.PlainText
-                visible: text !== ""
-                text: {
-                  if (!root.info) return ""
-                  var parts = []
-                  if (root.info.uploader !== "") parts.push(root.info.uploader)
-                  if (root.info.duration > 0) parts.push(Model.formatDuration(root.info.duration))
-                  return parts.join(" · ")
+              Rectangle {
+                id: thumbnailBox
+                visible: root.hasThumbnail
+                width: Style.space(112)
+                height: Style.space(63)
+                radius: Style.cornerRadius
+                color: Util.alpha(root.contentForeground, 0.08)
+                clip: true
+
+                SizedImage {
+                  id: thumbnailImage
+                  anchors.fill: parent
+                  anchors.margins: 1
+                  url: root.hasThumbnail ? root.info.thumbnail : ""
+                  crop: true
+                  cache: true
+                  asynchronous: true
+                  visible: status === Image.Ready
                 }
-                color: root.mutedColor
-                font.family: root.contentFontFamily
-                font.pixelSize: Style.font.bodySmall
-                elide: Text.ElideRight
+                Text {
+                  anchors.centerIn: parent
+                  visible: !thumbnailImage.visible
+                  text: "󰐊"
+                  textFormat: Text.PlainText
+                  color: root.mutedColor
+                  font.family: root.contentFontFamily
+                  font.pixelSize: Style.font.title
+                }
+              }
+
+              Column {
+                width: parent.width - (thumbnailBox.visible ? thumbnailBox.width + parent.spacing : 0)
+                spacing: Style.space(3)
+
+                Text {
+                  width: parent.width
+                  textFormat: Text.PlainText
+                  text: root.info ? root.info.title : ""
+                  color: root.contentForeground
+                  font.family: root.contentFontFamily
+                  font.pixelSize: Style.font.title
+                  font.bold: true
+                  wrapMode: Text.Wrap
+                  maximumLineCount: 2
+                  elide: Text.ElideRight
+                }
+                Text {
+                  width: parent.width
+                  textFormat: Text.PlainText
+                  visible: text !== ""
+                  text: {
+                    if (!root.info) return ""
+                    var parts = []
+                    if (root.info.uploader !== "") parts.push(root.info.uploader)
+                    if (root.info.duration > 0) parts.push(Model.formatDuration(root.info.duration))
+                    return parts.join(" · ")
+                  }
+                  color: root.mutedColor
+                  font.family: root.contentFontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  elide: Text.ElideRight
+                }
               }
             }
 
