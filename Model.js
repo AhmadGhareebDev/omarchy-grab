@@ -184,9 +184,11 @@ function estimateSize(f) {
   return 0
 }
 
-// One row per vertical resolution, best format for it first. Direct HTTP
-// formats win over HLS/DASH manifests when a site offers both, since the
-// manifests duplicate every resolution without a usable size.
+// One row per resolution + codec + container, best bitrate for each. Direct
+// HTTP formats win over HLS/DASH manifests when a site offers both, since the
+// manifests duplicate every resolution without a usable size. Keeping the
+// codec/container families lets the user pick 4K AV1/VP9 or an alternative
+// container when the compatibility-first H.264 pick tops out lower.
 function videoChoices(rawFormats) {
   var formats = Array.isArray(rawFormats) ? rawFormats.slice(0, MAX_FORMATS) : []
   var usable = []
@@ -197,26 +199,40 @@ function videoChoices(rawFormats) {
     if (/^https?/i.test(String(usable[j].protocol || ""))) direct.push(usable[j])
   var pool = direct.length > 0 ? direct : usable
 
-  var bestByHeight = {}
+  var bestByFamily = {}
   for (var k = 0; k < pool.length; k++) {
     var f = pool[k]
     var height = Math.round(Number(f.height))
-    var previous = bestByHeight[height]
-    if (!previous || formatScore(f) > formatScore(previous)) bestByHeight[height] = f
+    var ext = cleanText(f.ext, 8).toLowerCase()
+    var codec = codecLabel(f.vcodec)
+    var family = height + "|" + ext + "|" + (codec || cleanText(f.vcodec, 16).toLowerCase())
+    var previous = bestByFamily[family]
+    if (!previous || formatScore(f) > formatScore(previous)) bestByFamily[family] = f
   }
 
-  var heights = Object.keys(bestByHeight).map(Number).sort(function(a, b) { return b - a })
+  var picks = []
+  for (var key in bestByFamily) picks.push(bestByFamily[key])
+  picks.sort(function(a, b) {
+    var heightDiff = Math.round(Number(b.height)) - Math.round(Number(a.height))
+    if (heightDiff !== 0) return heightDiff
+    var scoreDiff = formatScore(b) - formatScore(a)
+    if (scoreDiff !== 0) return scoreDiff
+    return String(a.format_id).localeCompare(String(b.format_id))
+  })
+
   var choices = []
-  for (var m = 0; m < heights.length && choices.length < MAX_CHOICES; m++) {
-    var chosen = bestByHeight[heights[m]]
+  for (var m = 0; m < picks.length && choices.length < MAX_CHOICES; m++) {
+    var chosen = picks[m]
+    var chosenHeight = Math.round(Number(chosen.height))
     var fps = Math.round(Number(chosen.fps) || 0)
+    var chosenCodec = codecLabel(chosen.vcodec)
     choices.push({
-      height: heights[m],
-      label: heights[m] + "p",
+      height: chosenHeight,
+      label: chosenHeight + "p" + (chosenCodec !== "" ? " " + chosenCodec : ""),
       formatId: String(chosen.format_id),
       ext: cleanText(chosen.ext, 8),
       fps: fps > 0 && fps < 1000 ? fps : 0,
-      codec: codecLabel(chosen.vcodec),
+      codec: chosenCodec,
       needsAudio: !hasAudio(chosen),
       sizeBytes: estimateSize(chosen)
     })
@@ -432,6 +448,37 @@ function parseFile(line) {
 
 function isUnsupportedUrlError(detail) {
   return /^(?:ERROR:\s*)?unsupported url\b/i.test(String(detail || "").trim())
+}
+
+// Turns the most common yt-dlp failures into short, friendly codes so the
+// panel can explain them instead of dumping raw stderr.
+function classifyYtdlpError(detail) {
+  var text = String(detail || "")
+  if (isUnsupportedUrlError(text)) return "unsupported"
+  if (/private video|this video is private/i.test(text)) return "private"
+  if (/sign in to confirm|login required|requires authentication|use --cookies|cookies-from-browser|members-only|join this channel/i.test(text))
+    return "signIn"
+  if (/not available in your country|not available in your region|geo.?restrict/i.test(text))
+    return "geo"
+  if (/too many requests|http error 429|rate.?limit/i.test(text)) return "rateLimit"
+  if (/requested format is not available|format .* is not available/i.test(text))
+    return "formatUnavailable"
+  if (/video unavailable|has been removed|does not exist|no longer available|this video is unavailable/i.test(text))
+    return "unavailable"
+  if (/unable to download webpage|failed to establish a new connection|timed out|network is unreachable|temporary failure in name resolution|connection refused/i.test(text))
+    return "network"
+  return ""
+}
+
+// Builds a file:// URL without going through a shell, encoding separators
+// and special characters so paths with spaces, # or brackets open reliably.
+function pathToFileUrl(path) {
+  var text = String(path === undefined || path === null ? "" : path)
+  if (text === "" || text.charAt(0) !== "/" || text.length > 4096) return ""
+  if (/[\u0000-\u001f\u007f]/.test(text)) return ""
+  var parts = text.split("/")
+  for (var i = 0; i < parts.length; i++) parts[i] = encodeURIComponent(parts[i])
+  return "file://" + parts.join("/")
 }
 
 function cleanError(stderr) {

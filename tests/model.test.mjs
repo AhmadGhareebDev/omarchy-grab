@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs"
 
 const source = readFileSync(new URL("../Model.js", import.meta.url), "utf8")
 // Evaluate in this realm so the returned objects and arrays compare directly.
-const Model = new Function(source.replace(/^\.pragma library\s*$/m, "") + "\n;return ({normalizeUrl, looksLikeUrl, normalizeDir, parseFolderQuery, buildFolderListArgs, folderSuggestions, parseInfo, videoChoices, formatDuration, formatSize, parseTime, buildSection, buildScanArgs, buildDownloadArgs, parseProgress, parseFile, cleanError, isUnsupportedUrlError, validFormatId, PROGRESS_TEMPLATE, BEST_SELECTOR})")()
+const Model = new Function(source.replace(/^\.pragma library\s*$/m, "") + "\n;return ({normalizeUrl, looksLikeUrl, normalizeDir, parseFolderQuery, buildFolderListArgs, folderSuggestions, parseInfo, videoChoices, formatDuration, formatSize, parseTime, buildSection, buildScanArgs, buildDownloadArgs, parseProgress, parseFile, cleanError, isUnsupportedUrlError, classifyYtdlpError, pathToFileUrl, validFormatId, PROGRESS_TEMPLATE, BEST_SELECTOR})")()
 
 let passed = 0
 function test(name, fn) {
@@ -69,12 +69,13 @@ test("parseInfo reads title, duration and one choice per resolution", () => {
   assert.equal(parsed.title, "A <b>video</b> with spaces")
   assert.equal(parsed.uploader, "Someone")
   assert.equal(parsed.duration, 213.4)
-  assert.deepEqual(parsed.choices.map(c => c.label), ["1080p", "720p", "360p"])
-  assert.deepEqual(parsed.choices.map(c => c.formatId), ["137", "136", "18"])
+  assert.deepEqual(parsed.choices.map(c => c.label), ["1080p H.264", "1080p AV1", "720p H.264", "720p VP9", "360p H.264"])
+  assert.deepEqual(parsed.choices.map(c => c.formatId), ["137", "399", "136", "247", "18"])
   assert.equal(parsed.choices[0].needsAudio, true)
-  assert.equal(parsed.choices[2].needsAudio, false)
+  assert.equal(parsed.choices[4].needsAudio, false)
   assert.equal(parsed.choices[0].sizeBytes, 80911999)
   assert.equal(parsed.choices[0].codec, "H.264")
+  assert.equal(parsed.choices[3].codec, "VP9")
   assert.equal(parsed.choices[0].fps, 30)
 })
 
@@ -296,6 +297,27 @@ test("isUnsupportedUrlError spots yt-dlp's unsupported site error", () => {
   assert.equal(Model.isUnsupportedUrlError("ERROR: unsupported url"), true)
   assert.equal(Model.isUnsupportedUrlError("[youtube] Video unavailable"), false)
   assert.equal(Model.isUnsupportedUrlError(""), false)
+})
+
+test("classifyYtdlpError maps common failures to friendly codes", () => {
+  assert.equal(Model.classifyYtdlpError("ERROR: Unsupported URL: https://example.com"), "unsupported")
+  assert.equal(Model.classifyYtdlpError("ERROR: Private video. Sign in if you've been granted access"), "private")
+  assert.equal(Model.classifyYtdlpError("ERROR: Sign in to confirm your age"), "signIn")
+  assert.equal(Model.classifyYtdlpError("ERROR: This video is not available in your country"), "geo")
+  assert.equal(Model.classifyYtdlpError("ERROR: HTTP Error 429: Too Many Requests"), "rateLimit")
+  assert.equal(Model.classifyYtdlpError("ERROR: Requested format is not available"), "formatUnavailable")
+  assert.equal(Model.classifyYtdlpError("ERROR: [youtube] abc: Video unavailable"), "unavailable")
+  assert.equal(Model.classifyYtdlpError("ERROR: Unable to download webpage: timed out"), "network")
+  assert.equal(Model.classifyYtdlpError("ERROR: something odd"), "")
+  assert.equal(Model.classifyYtdlpError(""), "")
+})
+
+test("pathToFileUrl encodes paths for external opening", () => {
+  assert.equal(Model.pathToFileUrl("/home/u/Videos"), "file:///home/u/Videos")
+  assert.equal(Model.pathToFileUrl("/home/u/My Video #1 [id].mp4"), "file:///home/u/My%20Video%20%231%20%5Bid%5D.mp4")
+  assert.equal(Model.pathToFileUrl("relative/path"), "")
+  assert.equal(Model.pathToFileUrl(""), "")
+  assert.equal(Model.pathToFileUrl("/tmp/a\nb"), "")
 })
 
 console.log(`Model: ${passed} tests passed`)
