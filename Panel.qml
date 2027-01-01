@@ -86,14 +86,14 @@ Panel {
   readonly property bool hasNotice: root.noticeKey !== "" && root.errorText === ""
 
   readonly property int runningCount: {
-    root.jobsRevision
+    void root.jobsRevision
     var n = 0
     for (var i = 0; i < root.jobs.length; i++)
       if (root.jobs[i].status === "running") n++
     return n
   }
   readonly property int queuedCount: {
-    root.jobsRevision
+    void root.jobsRevision
     var n = 0
     for (var i = 0; i < root.jobs.length; i++)
       if (root.jobs[i].status === "queued") n++
@@ -103,7 +103,7 @@ Panel {
   readonly property bool downloading: root.activeCount > 0
   // Average of the jobs currently transferring, shown on the bar.
   readonly property real percent: {
-    root.jobsRevision
+    void root.jobsRevision
     var sum = 0
     var n = 0
     for (var i = 0; i < root.jobs.length; i++) {
@@ -115,7 +115,7 @@ Panel {
     return n > 0 ? sum / n : 0
   }
   readonly property bool hasFinishedJobs: {
-    root.jobsRevision
+    void root.jobsRevision
     for (var i = 0; i < root.jobs.length; i++) {
       var status = root.jobs[i].status
       if (status === "done" || status === "cancelled" || status === "error") return true
@@ -1130,7 +1130,7 @@ Panel {
                       visible: jobRow.job.status !== "running" && text !== ""
                       textFormat: Text.PlainText
                       text: {
-                        root.jobsRevision
+                        void root.jobsRevision
                         return root.jobStateText(jobRow.job)
                       }
                       color: jobRow.job.status === "error" ? Commons.Color.urgent
