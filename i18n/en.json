@@ -9,10 +9,10 @@
   "panel.sitesNotice": "yt-dlp sites only — not every link works.",
   "panel.sitesLink": "Supported sites",
   "panel.modeBest": "Best",
-  "panel.modeAudio": "Audio",
+  "panel.modeAudio": "MP3",
   "panel.modeQuality": "Quality",
   "panel.bestNote": "Best compatible video + audio (H.264 first, often 1080p max). Pick Quality for 4K or other formats.",
-  "panel.audioNote": "Audio only, converted to MP3",
+  "panel.audioNote": "MP3 audio only — converted with ffmpeg.",
   "panel.qualityNote": "Pick any resolution and format; missing audio is merged with ffmpeg.",
   "panel.subtitles": "Subtitles (EN)",
   "panel.sponsors": "Skip sponsors",
@@ -21,6 +21,7 @@
   "panel.subtitled": "subtitles",
   "panel.sponsorsSkipped": "no sponsors",
   "panel.noChoices": "No separate video qualities were listed. Best still works.",
+  "panel.noMatches": "No formats match the filter.",
   "panel.trim": "Trim",
   "panel.start": "Start",
   "panel.end": "End",
@@ -79,5 +80,6 @@
   "panel.error.unavailable": "This video isn’t available.",
   "panel.error.network": "Network error — check your connection and try again.",
   "panel.error.ytdlp": "yt-dlp is not installed.",
-  "panel.error.ffmpeg": "ffmpeg is not installed — needed to merge, extract audio or trim."
+  "panel.error.ffmpeg": "ffmpeg is not installed — needed to merge, extract audio or trim.",
+  "panel.qualityFilterPlaceholder": "Filter formats… (e.g. 1080p, mp4, VP9)"
 }

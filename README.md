@@ -9,8 +9,8 @@ To be upfront: Grab is a small front-end around `yt-dlp`. It does not download a
 - Paste a link (a copied URL is offered automatically when the panel opens) and scan it with `yt-dlp`.
 - Shows the video thumbnail (when the site provides one), title, uploader and duration.
 - **Best** — best compatible video + audio, preferring H.264 + AAC in an MP4 so it plays everywhere (on YouTube that often means 1080p max). Use **Quality** if you want 1440p/4K or another codec; `ffmpeg` merges the chosen stream with the best audio.
-- **Audio** — best audio only, converted to MP3 with `ffmpeg`.
-- **Quality** — shows every available resolution and format family (H.264 MP4, VP9 WebM, AV1 MP4, etc.), with frame rate and approximate size. Picking one downloads that exact format (e.g. 480p really is 480p), merging the best audio with `ffmpeg` when the video stream has none.
+- **MP3** — best audio only, converted to MP3 with `ffmpeg`.
+- **Quality** — shows every available resolution and format family (H.264 MP4, VP9 WebM, AV1 MP4, etc.), with frame rate and approximate size, plus a simple filter box (try `1080p`, `mp4`, `vp9`, `4k`, `60fps`). Picking one downloads that exact format (e.g. 480p really is 480p), merging the best audio with `ffmpeg` when the video stream has none.
 - **Extras** (collapsed by default) — optional **Subtitles (EN)** (manual or auto-generated, converted to SRT and embedded in video modes) and **Skip sponsors** (removes SponsorBlock-labelled sponsor segments).
 - **Trim** — a two-handle range slider over the video duration. Drag the handles or move the active one with `←`/`→` (`Shift` = 10 s, `Ctrl` = 60 s), `↑`/`↓` switches handles, and Reset returns to the full video. If the duration is unknown, manual Start/End fields are shown instead.
 - **Save to** — output folder with path autocomplete: type `/` or `~/` to list matching folders, use `↑`/`↓` to pick one and `Tab`/`Enter` to accept it. Remembered as the widget's `downloadDir` setting.
@@ -53,14 +53,14 @@ Then click the download icon on the bar (or summon it from your keyboard, e.g. `
 
 1. Open the panel. If the clipboard holds an `http(s)` link it is filled in for you.
 2. Press **Enter** to scan the link.
-3. Pick **Best**, **Audio** or **Quality**.
+3. Pick **Best**, **MP3** or **Quality**.
 4. Optionally open **Extras** to toggle **Subtitles (EN)** or **Skip sponsors**, adjust the **Trim** slider and change **Save to**.
 5. Press **Enter** (or click **Download**).
 6. The link clears so you can scan and queue the next one while downloads run.
 
 | Key | Action |
 | --- | --- |
-| `B` / `A` / `Q` | Best / Audio / Quality |
+| `B` / `A` / `Q` | Best / MP3 / Quality |
 | `T` | toggle English subtitles (opens Extras) |
 | `P` | toggle Skip sponsors (opens Extras) |
 | `←` `→` or `H` `L` | switch download type |
@@ -93,7 +93,7 @@ Leave it empty to use your `xdg-user-dir DOWNLOAD` folder (usually `~/Downloads`
 
 ## A note on codecs and "black screen" playback
 
-YouTube only offers H.264 up to 1080p; 1440p and above are VP9 or AV1. `yt-dlp`'s own "best" pick is often AV1, which some players show as a black picture with audio. Grab therefore makes **Best** and **Quality** prefer H.264 + AAC MP4 (up to 1080p on YouTube), falling back to other codecs only when no H.264 stream exists. The quality list always shows the codec so you can choose deliberately.
+YouTube only offers H.264 up to 1080p; 1440p and above are VP9 or AV1. `yt-dlp`'s own "best" pick is often AV1, which some players show as a black picture with audio. Grab therefore makes **Best** prefer H.264 + AAC MP4 (up to 1080p on YouTube), falling back to other codecs only when no H.264 stream exists. In **Quality**, every codec family is listed (H.264 first) so you can deliberately pick 1440p/4K VP9 or AV1.
 
 ## Limitations
 
@@ -101,7 +101,7 @@ YouTube only offers H.264 up to 1080p; 1440p and above are VP9 or AV1. `yt-dlp`'
 - Up to two downloads run at once; additional jobs wait in the queue.
 - No login, cookies or browser-cookie import — age-restricted, private or members-only videos fail with `yt-dlp`'s error message shown in the panel.
 - Trimming uses `--download-sections` with `--force-keyframes-at-cuts`.
-- Subtitles are English only (`en`, `en-*`); video modes only (`Best` / `Quality`).
+- Subtitles are English only (`en`, `en-*`); video modes only (`Best` / `Quality`), not MP3.
 - Sponsor skipping removes only the `sponsor` category and needs SponsorBlock data for the video.
 - Downloading and scanning depend on `yt-dlp` being up to date with the site.
 

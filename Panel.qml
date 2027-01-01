@@ -39,6 +39,11 @@ Panel {
   property var info: null
   property string mode: "best"
   property int qualityIndex: 0
+  property string qualityFilter: ""
+  readonly property var filteredChoices: {
+    var choices = root.info && root.info.choices ? root.info.choices : []
+    return Model.filterChoices(choices, root.qualityFilter)
+  }
   property bool subtitles: false
   property bool sponsorblock: false
   property bool extrasOpen: false
@@ -70,12 +75,14 @@ Panel {
   readonly property var trimRangeItem: panel.loadedContent ? panel.loadedContent.trimRange : null
   readonly property var folderFieldItem: panel.loadedContent ? panel.loadedContent.folderField : null
   readonly property var qualityScrollItem: panel.loadedContent ? panel.loadedContent.qualityScroll : null
+  readonly property var qualityFilterItem: panel.loadedContent ? panel.loadedContent.qualityFilterField : null
   readonly property bool typing: root.urlFieldItem !== null && (
       root.urlFieldItem.activeFocus
       || root.startFieldItem.activeFocus
       || root.endFieldItem.activeFocus
       || root.trimRangeItem.activeFocus
-      || root.folderFieldItem.activeFocus)
+      || root.folderFieldItem.activeFocus
+      || root.qualityFilterItem.activeFocus)
   readonly property bool hasNotice: root.noticeKey !== "" && root.errorText === ""
 
   readonly property int runningCount: {
@@ -319,6 +326,12 @@ Panel {
   property string scanOutText: ""
   property string scanErrText: ""
 
+  function clearQualityFilter() {
+    root.qualityFilter = ""
+    if (root.qualityFilterItem && root.qualityFilterItem.text !== "")
+      root.qualityFilterItem.text = ""
+  }
+
   function scan() {
     if (root.scanning || !root.urlFieldItem) return
     var built = Model.buildScanArgs(root.urlFieldItem.text)
@@ -332,6 +345,7 @@ Panel {
     root.noticeKey = ""
     root.scannedUrl = String(root.urlFieldItem.text).trim()
     root.info = null
+    root.qualityFilter = ""
     root.scanExited = false
     root.scanOutClosed = false
     root.scanErrClosed = false
@@ -431,7 +445,7 @@ Panel {
     }
     var choice = null
     if (root.mode === "quality") {
-      var choices = root.info.choices || []
+      var choices = root.filteredChoices
       choice = choices[root.qualityIndex] || null
     }
     var startText = ""
@@ -498,6 +512,7 @@ Panel {
     root.info = null
     root.mode = "best"
     root.qualityIndex = 0
+    root.clearQualityFilter()
     root.trimStart = 0
     root.trimEnd = 0
     root.errorKey = ""
@@ -631,6 +646,7 @@ Panel {
     var fields = []
     if (root.urlFieldItem) fields.push(root.urlFieldItem)
     if (root.info !== null) {
+      if (root.mode === "quality" && root.qualityFilterItem) fields.push(root.qualityFilterItem)
       if (root.hasDuration) {
         if (root.trimRangeItem) fields.push(root.trimRangeItem)
       } else {
@@ -737,8 +753,8 @@ Panel {
         return
       }
     }
-    if (dy !== 0 && root.mode === "quality" && root.info.choices.length > 0) {
-      root.qualityIndex = Math.max(0, Math.min(root.info.choices.length - 1, root.qualityIndex + dy))
+    if (dy !== 0 && root.mode === "quality" && root.filteredChoices.length > 0) {
+      root.qualityIndex = Math.max(0, Math.min(root.filteredChoices.length - 1, root.qualityIndex + dy))
       if (root.qualityScrollItem) root.qualityScrollItem.revealSelected()
     }
   }
@@ -798,6 +814,7 @@ Panel {
       property alias trimRange: trimRange
       property alias folderField: folderField
       property alias qualityScroll: qualityScroll
+      property alias qualityFilterField: qualityFilterField
       implicitHeight: mainColumn.implicitHeight
       anchors.fill: parent
       blocked: root.typing
@@ -1366,6 +1383,26 @@ Panel {
               visible: root.mode === "quality"
               spacing: Style.space(4)
 
+              TextField {
+                id: qualityFilterField
+                width: parent.width
+                visible: root.info && root.info.choices.length > 0
+                placeholderText: strings.t("panel.qualityFilterPlaceholder")
+                foreground: root.contentForeground
+                font.family: root.contentFontFamily
+                activeFocusOnTab: true
+                inputMethodHints: Qt.ImhNoPredictiveText
+                Keys.onPressed: function(event) { root.handleFieldKey(event, "qualityFilter") }
+                onTextChanged: {
+                  if (root.qualityFilter === text) return
+                  root.qualityFilter = text
+                  root.qualityIndex = 0
+                  Qt.callLater(function() {
+                    if (root.qualityScrollItem) root.qualityScrollItem.revealSelected()
+                  })
+                }
+              }
+
               Text {
                 width: parent.width
                 textFormat: Text.PlainText
@@ -1377,11 +1414,22 @@ Panel {
                 wrapMode: Text.Wrap
               }
 
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                visible: root.info && root.info.choices.length > 0 && root.filteredChoices.length === 0
+                text: strings.t("panel.noMatches")
+                color: root.mutedColor
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.bodySmall
+                wrapMode: Text.Wrap
+              }
+
               Flickable {
                 id: qualityScroll
                 width: parent.width
                 height: Math.min(qualityColumn.implicitHeight, Style.space(174))
-                visible: root.info && root.info.choices.length > 0
+                visible: root.info && root.filteredChoices.length > 0
                 contentWidth: width
                 contentHeight: qualityColumn.implicitHeight
                 clip: true
@@ -1403,7 +1451,7 @@ Panel {
                   spacing: Style.space(2)
 
                   Repeater {
-                    model: root.info ? root.info.choices : []
+                    model: root.filteredChoices
 
                     Rectangle {
                       id: qualityRow
