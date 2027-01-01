@@ -240,6 +240,43 @@ function videoChoices(rawFormats) {
   return choices
 }
 
+function normalizeImageUrl(value) {
+  var url = String(value === undefined || value === null ? "" : value).trim()
+  if (url.length === 0 || url.length > 4096) return ""
+  if (/[\s\u0000-\u001f\u007f]/.test(url)) return ""
+  if (!/^https?:\/\/[^\/?#\s]+/i.test(url)) return ""
+  return url
+}
+
+// yt-dlp exposes one chosen thumbnail plus a list of sized candidates. Use
+// the chosen URL when it is a safe http(s) link; otherwise pick the listed
+// size closest to 640px wide (a small preview should not fetch a 4K image).
+function pickThumbnail(data) {
+  if (!data || typeof data !== "object") return ""
+  var direct = normalizeImageUrl(data.thumbnail)
+  if (direct !== "") return direct
+  var list = Array.isArray(data.thumbnails) ? data.thumbnails.slice(0, 100) : []
+  var best = ""
+  var bestDistance = Infinity
+  for (var i = 0; i < list.length; i++) {
+    var item = list[i]
+    if (!item || typeof item !== "object") continue
+    var url = normalizeImageUrl(item.url)
+    if (url === "") continue
+    var width = Number(item.width)
+    if (!isFinite(width) || width <= 0) {
+      var height = Number(item.height)
+      width = isFinite(height) && height > 0 ? height * 16 / 9 : 0
+    }
+    var distance = width > 0 ? Math.abs(width - 640) : 10000
+    if (best === "" || distance < bestDistance) {
+      best = url
+      bestDistance = distance
+    }
+  }
+  return best
+}
+
 function parseInfo(raw) {
   var text = String(raw || "")
   if (text.length > MAX_INFO_CHARS) return { ok: false, code: "tooLarge" }
@@ -266,6 +303,7 @@ function parseInfo(raw) {
     title: title,
     uploader: cleanText(data.uploader || data.channel, 80),
     duration: duration,
+    thumbnail: pickThumbnail(data),
     choices: videoChoices(data.formats)
   }
 }

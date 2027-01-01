@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs"
 
 const source = readFileSync(new URL("../Model.js", import.meta.url), "utf8")
 // Evaluate in this realm so the returned objects and arrays compare directly.
-const Model = new Function(source.replace(/^\.pragma library\s*$/m, "") + "\n;return ({normalizeUrl, looksLikeUrl, normalizeDir, parseFolderQuery, buildFolderListArgs, folderSuggestions, parseInfo, videoChoices, formatDuration, formatSize, parseTime, buildSection, buildScanArgs, buildDownloadArgs, parseProgress, parseFile, cleanError, isUnsupportedUrlError, classifyYtdlpError, pathToFileUrl, validFormatId, PROGRESS_TEMPLATE, BEST_SELECTOR})")()
+const Model = new Function(source.replace(/^\.pragma library\s*$/m, "") + "\n;return ({normalizeUrl, looksLikeUrl, normalizeDir, parseFolderQuery, buildFolderListArgs, folderSuggestions, parseInfo, pickThumbnail, videoChoices, formatDuration, formatSize, parseTime, buildSection, buildScanArgs, buildDownloadArgs, parseProgress, parseFile, cleanError, isUnsupportedUrlError, classifyYtdlpError, pathToFileUrl, validFormatId, PROGRESS_TEMPLATE, BEST_SELECTOR})")()
 
 let passed = 0
 function test(name, fn) {
@@ -46,6 +46,7 @@ test("parseInfo reads title, duration and one choice per resolution", () => {
     title: "  A <b>video</b>\nwith   spaces  ",
     uploader: "Someone",
     duration: 213.4,
+    thumbnail: "https://example.com/thumb.jpg",
     formats: [
       { format_id: "sb0", ext: "mhtml", vcodec: "none", acodec: "none", height: 180, format_note: "storyboard" },
       { format_id: "140", ext: "m4a", vcodec: "none", acodec: "mp4a.40.2", resolution: "audio only" },
@@ -69,6 +70,7 @@ test("parseInfo reads title, duration and one choice per resolution", () => {
   assert.equal(parsed.title, "A <b>video</b> with spaces")
   assert.equal(parsed.uploader, "Someone")
   assert.equal(parsed.duration, 213.4)
+  assert.equal(parsed.thumbnail, "https://example.com/thumb.jpg")
   assert.deepEqual(parsed.choices.map(c => c.label), ["1080p H.264", "1080p AV1", "720p H.264", "720p VP9", "360p H.264"])
   assert.deepEqual(parsed.choices.map(c => c.formatId), ["137", "399", "136", "247", "18"])
   assert.equal(parsed.choices[0].needsAudio, true)
@@ -97,6 +99,23 @@ test("parseInfo unwraps a one-entry playlist and rejects bad input", () => {
   assert.equal(Model.parseInfo("{" + " ".repeat(9 * 1024 * 1024) + "}").code, "tooLarge")
   assert.equal(Model.parseInfo(JSON.stringify({ id: "abc" })).title, "abc")
   assert.equal(Model.parseInfo(JSON.stringify({ title: "Long", formats: [] })).choices.length, 0)
+})
+
+test("pickThumbnail picks a safe http(s) preview from metadata", () => {
+  assert.equal(Model.pickThumbnail({ thumbnail: "https://example.com/t.jpg" }), "https://example.com/t.jpg")
+  assert.equal(Model.pickThumbnail({
+    thumbnails: [
+      { url: "https://example.com/120.jpg", width: 120 },
+      { url: "https://example.com/640.jpg", width: 640 },
+      { url: "https://example.com/1280.jpg", width: 1280 }
+    ]
+  }), "https://example.com/640.jpg")
+  assert.equal(Model.pickThumbnail({
+    thumbnail: "javascript:alert(1)",
+    thumbnails: [{ url: "file:///etc/passwd" }, { url: "https://example.com/ok.jpg" }]
+  }), "https://example.com/ok.jpg")
+  assert.equal(Model.pickThumbnail({ thumbnail: "https://example.com/a b.jpg" }), "")
+  assert.equal(Model.pickThumbnail({}), "")
 })
 
 test("formatDuration and formatSize", () => {
