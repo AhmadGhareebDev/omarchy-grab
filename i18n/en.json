@@ -80,6 +80,7 @@
   "panel.error.formatUnavailable": "That quality isn’t available anymore. Scan again.",
   "panel.error.tooBig": "That download is larger than Grab’s 8 GB limit.",
   "panel.error.tooLong": "That video is longer than Grab’s 6 hour limit or is a live stream.",
+  "panel.error.downloadTimeout": "The download hit Grab’s 6 hour time limit and was stopped.",
   "panel.error.unavailable": "This video isn’t available.",
   "panel.error.network": "Network error — check your connection and try again.",
   "panel.error.ytdlp": "yt-dlp is not installed.",

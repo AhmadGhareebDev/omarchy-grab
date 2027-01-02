@@ -594,6 +594,7 @@ Panel {
     if (kind === "tooLong") return "panel.error.tooLong"
     if (kind === "tooLarge") return "panel.error.tooLarge"
     if (kind === "timeout") return "panel.error.timeout"
+    if (kind === "downloadTimeout") return "panel.error.downloadTimeout"
     if (kind === "unavailable") return "panel.error.unavailable"
     if (kind === "network") return "panel.error.network"
     return ""

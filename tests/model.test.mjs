@@ -1,11 +1,13 @@
 // Run with: node tests/model.test.mjs
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { readFileSync, mkdtempSync, readdirSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { spawnSync } from "node:child_process"
 
 const source = readFileSync(new URL("../Model.js", import.meta.url), "utf8")
 // Evaluate in this realm so the returned objects and arrays compare directly.
-const Model = new Function(source.replace(/^\.pragma library\s*$/m, "") + "\n;return ({normalizeUrl, looksLikeUrl, normalizeDir, parseFolderQuery, buildFolderListArgs, folderSuggestions, parseInfo, pickThumbnail, videoChoices, filterChoices, formatDuration, formatSize, parseTime, buildSection, buildScanArgs, buildDownloadArgs, parseProgress, parseFile, cleanError, isUnsupportedUrlError, classifyYtdlpError, pathToFileUrl, validFormatId, isTimeoutExit, PROGRESS_TEMPLATE, BEST_SELECTOR, MAX_INFO_CHARS, MAX_ERROR_CHARS, SCAN_TIMEOUT_SECONDS, MAX_DOWNLOAD_BYTES, MAX_DOWNLOAD_SIZE, MAX_DURATION_SECONDS, MAX_SCAN_INPUT_BYTES, SCAN_FILTER, SCAN_WRAPPER, SUPERVISOR_WRAPPER})")()
+const Model = new Function(source.replace(/^\.pragma library\s*$/m, "") + "\n;return ({normalizeUrl, looksLikeUrl, normalizeDir, parseFolderQuery, buildFolderListArgs, folderSuggestions, parseInfo, pickThumbnail, videoChoices, filterChoices, formatDuration, formatSize, parseTime, buildSection, buildScanArgs, buildDownloadArgs, parseProgress, parseFile, cleanError, isUnsupportedUrlError, classifyYtdlpError, pathToFileUrl, validFormatId, isTimeoutExit, PROGRESS_TEMPLATE, BEST_SELECTOR, MAX_INFO_CHARS, MAX_ERROR_CHARS, SCAN_TIMEOUT_SECONDS, MAX_DOWNLOAD_BYTES, MAX_DOWNLOAD_SIZE, MAX_DURATION_SECONDS, MAX_DOWNLOAD_SECONDS, DOWNLOAD_HOME_PLACEHOLDER, DOWNLOAD_TMP_PLACEHOLDER, DOWNLOAD_TIMEOUT_EXIT, DOWNLOAD_BUDGET_EXIT, MAX_SCAN_INPUT_BYTES, SCAN_FILTER, SCAN_WRAPPER, SUPERVISOR_WRAPPER})")()
 
 let passed = 0
 function test(name, fn) {
@@ -217,20 +219,30 @@ test("buildDownloadArgs builds best, audio and quality downloads", () => {
   assert.equal(best.args[1], "-c")
   assert.equal(best.args[2], Model.SUPERVISOR_WRAPPER)
   assert.equal(best.args[3], "grab-run")
-  assert.equal(best.args[4], String(Model.MAX_ERROR_CHARS))
-  assert.deepEqual(best.args.slice(5), best.rawArgs)
+  assert.equal(best.args[4], String(Model.MAX_DOWNLOAD_SECONDS))
+  assert.equal(best.args[5], String(Model.MAX_DOWNLOAD_BYTES))
+  assert.equal(best.args[6], String(Model.MAX_ERROR_CHARS))
+  assert.equal(best.args[7], "/home/u/Videos")
+  assert.deepEqual(best.args.slice(8), best.rawArgs)
   assert.equal(best.rawArgs[0], "yt-dlp")
   assert.equal(best.rawArgs[best.rawArgs.length - 1], "https://example.com/v")
   assert.equal(best.rawArgs[best.rawArgs.length - 2], "--")
   assert.ok(best.rawArgs.includes("-P"))
-  assert.equal(best.rawArgs[best.rawArgs.indexOf("-P") + 1], "/home/u/Videos")
+  assert.equal(best.rawArgs[best.rawArgs.indexOf("-P") + 1], Model.DOWNLOAD_HOME_PLACEHOLDER)
+  assert.ok(!best.rawArgs.includes("--print"))
   assert.equal(best.rawArgs[best.rawArgs.indexOf("-f") + 1], Model.BEST_SELECTOR)
   assert.ok(best.rawArgs.includes("--no-simulate"))
   assert.ok(best.rawArgs.includes("--no-quiet"))
   assert.ok(best.rawArgs.includes("--progress"))
   assert.ok(!best.rawArgs.includes("--download-sections"))
-  assert.ok(Model.SUPERVISOR_WRAPPER.includes("setsid \"$@\""))
+  assert.equal(best.rawArgs[best.rawArgs.indexOf("--paths") + 1], "temp:" + Model.DOWNLOAD_TMP_PLACEHOLDER)
+  assert.ok(Model.SUPERVISOR_WRAPPER.includes("setsid \"${args[@]}\""))
   assert.ok(Model.SUPERVISOR_WRAPPER.includes("kill -KILL -- \"-$child\""))
+  assert.ok(Model.SUPERVISOR_WRAPPER.includes("mktemp -d"))
+  assert.ok(Model.SUPERVISOR_WRAPPER.includes("du -sb"))
+  assert.ok(Model.SUPERVISOR_WRAPPER.includes("kill -USR1"))
+  assert.ok(Model.SUPERVISOR_WRAPPER.includes("kill -USR2"))
+  assert.ok(Model.SUPERVISOR_WRAPPER.includes("GRABFILE|%s"))
 
   const audio = Model.buildDownloadArgs({ ...base, mode: "audio" })
   assert.equal(audio.ok, true)
@@ -387,6 +399,8 @@ test("classifyYtdlpError maps common failures to friendly codes", () => {
   assert.equal(Model.classifyYtdlpError("ERROR: [youtube] abc: Video unavailable"), "unavailable")
   assert.equal(Model.classifyYtdlpError("[download] File is larger than max-filesize (24854 bytes > 1024 bytes). Aborting."), "tooBig")
   assert.equal(Model.classifyYtdlpError("Video does not pass filter (duration <=? 21600), skipping .."), "tooLong")
+  assert.equal(Model.classifyYtdlpError("ERROR: download exceeded the on-disk size limit"), "tooBig")
+  assert.equal(Model.classifyYtdlpError("ERROR: download wall-clock limit exceeded"), "downloadTimeout")
   assert.equal(Model.classifyYtdlpError("metadata too large"), "tooLarge")
   assert.equal(Model.classifyYtdlpError("ERROR: Unable to download webpage: timed out"), "network")
   assert.equal(Model.classifyYtdlpError("ERROR: something odd"), "")
@@ -451,37 +465,119 @@ test("scan wrapper filters bulk metadata, caps output/stderr and enforces its de
   assert.equal(noisyErr.stderr.length, 16)
 })
 
-test("download supervisor preserves the exit code and kills the whole group on cancel", () => {
-  const normal = spawnSync("bash", [
-    "-c", Model.SUPERVISOR_WRAPPER, "grab-run", "1024", "bash", "-c", "printf ok; exit 3"
-  ], { encoding: "utf8", timeout: 10000 })
-  assert.equal(normal.status, 3)
-  assert.equal(normal.stdout, "ok")
+test("download supervisor preserves exit codes and cleans its temp folder", () => {
+  const base = mkdtempSync(join(tmpdir(), "grab-supervisor-"))
+  try {
+    const normal = spawnSync("bash", [
+      "-c", Model.SUPERVISOR_WRAPPER, "grab-run",
+      String(Model.MAX_DOWNLOAD_SECONDS), String(Model.MAX_DOWNLOAD_BYTES), "1024", base,
+      "bash", "-c", "printf ok; exit 3"
+    ], { encoding: "utf8", timeout: 10000 })
+    assert.equal(normal.status, 3)
+    assert.equal(normal.stdout, "ok")
+    assert.deepEqual(readdirSync(base), [])
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
 
-  const marker = "grab_test_group_" + process.pid
-  const inner = "trap '' TERM INT HUP; (trap '' TERM INT HUP; while :; do sleep 1; done) & while :; do sleep 1; done"
-  const driver = [
-    "start=$(date +%s%N)",
-    "bash -c \"$GRAB_SUPERVISOR\" grab-run 1024 bash -c \"$GRAB_INNER\" \"$GRAB_MARKER\" >/dev/null 2>&1 &",
-    "sup=$!",
-    "sleep 0.4",
-    "kill -TERM \"$sup\"",
-    "wait \"$sup\"; rc=$?",
-    "end=$(date +%s%N)",
-    "sleep 0.2",
-    "left=$(pgrep -f \"$GRAB_MARKER\" | wc -l)",
-    "echo \"$rc $(( (end-start)/1000000 )) $left\""
-  ].join("\n")
-  const cancelled = spawnSync("bash", ["-c", driver], {
-    encoding: "utf8",
-    timeout: 15000,
-    env: { ...process.env, GRAB_SUPERVISOR: Model.SUPERVISOR_WRAPPER, GRAB_INNER: inner, GRAB_MARKER: marker }
-  })
-  assert.equal(cancelled.status, 0)
-  const [rc, elapsed, left] = cancelled.stdout.trim().split(" ").map(Number)
-  assert.equal(rc, 143)
-  assert.ok(elapsed >= 2500 && elapsed < 7000, "cancel deadline took " + elapsed + "ms")
-  assert.equal(left, 0)
+test("download supervisor kills the whole group on cancel with a deadline", () => {
+  const base = mkdtempSync(join(tmpdir(), "grab-cancel-"))
+  try {
+    const marker = "grab_test_group_" + process.pid
+    const inner = "trap '' TERM INT HUP; (trap '' TERM INT HUP; while :; do sleep 1; done) & while :; do sleep 1; done"
+    const driver = [
+      "start=$(date +%s%N)",
+      "bash -c \"$GRAB_SUPERVISOR\" grab-run 60 1000000000 1024 \"$GRAB_TMP\" bash -c \"$GRAB_INNER\" \"$GRAB_MARKER\" >/dev/null 2>&1 &",
+      "sup=$!",
+      "sleep 0.4",
+      "kill -TERM \"$sup\"",
+      "wait \"$sup\"; rc=$?",
+      "end=$(date +%s%N)",
+      "sleep 0.2",
+      "left=$(pgrep -f \"$GRAB_MARKER\" | wc -l)",
+      "echo \"$rc $(( (end-start)/1000000 )) $left\""
+    ].join("\n")
+    const cancelled = spawnSync("bash", ["-c", driver], {
+      encoding: "utf8",
+      timeout: 15000,
+      env: { ...process.env, GRAB_SUPERVISOR: Model.SUPERVISOR_WRAPPER, GRAB_INNER: inner, GRAB_MARKER: marker, GRAB_TMP: base }
+    })
+    assert.equal(cancelled.status, 0)
+    const [rc, elapsed, left] = cancelled.stdout.trim().split(" ").map(Number)
+    assert.equal(rc, 143)
+    assert.ok(elapsed >= 2500 && elapsed < 7000, "cancel deadline took " + elapsed + "ms")
+    assert.equal(left, 0)
+    assert.deepEqual(readdirSync(base), [])
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test("download supervisor enforces the wall-clock deadline", () => {
+  const base = mkdtempSync(join(tmpdir(), "grab-deadline-"))
+  try {
+    const started = Date.now()
+    const timedOut = spawnSync("bash", [
+      "-c", Model.SUPERVISOR_WRAPPER, "grab-run", "1", String(Model.MAX_DOWNLOAD_BYTES), "1024", base,
+      "bash", "-c", "while :; do sleep 1; done"
+    ], { encoding: "utf8", timeout: 5000 })
+    const elapsed = Date.now() - started
+    assert.equal(timedOut.status, Model.DOWNLOAD_TIMEOUT_EXIT)
+    assert.match(timedOut.stderr, /wall-clock limit exceeded/)
+    assert.ok(elapsed >= 800 && elapsed < 3500, "deadline took " + elapsed + "ms")
+    assert.deepEqual(readdirSync(base), [])
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test("download supervisor moves finished output and prints its final path", () => {
+  const base = mkdtempSync(join(tmpdir(), "grab-stage-"))
+  try {
+    const script = [
+      'tmp=""',
+      'prev=""',
+      'for a in "$@"; do if [ "$prev" = "-P" ]; then tmp="$a"; fi; prev="$a"; done',
+      '[ -n "$tmp" ] || exit 9',
+      'printf data > "$tmp/My Video [id].mp4"'
+    ].join("; ")
+    const done = spawnSync("bash", [
+      "-c", Model.SUPERVISOR_WRAPPER, "grab-run", "60", "100000", "1024", base,
+      "bash", "-c", script, "fake", "--paths", "temp:" + Model.DOWNLOAD_TMP_PLACEHOLDER,
+      "-P", Model.DOWNLOAD_HOME_PLACEHOLDER
+    ], { encoding: "utf8", timeout: 6000 })
+    assert.equal(done.status, 0)
+    assert.equal(done.stderr, "")
+    assert.deepEqual(readdirSync(base), ["My Video [id].mp4"])
+    assert.ok(done.stdout.trim().endsWith("GRABFILE|" + join(base, "My Video [id].mp4")))
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test("download supervisor enforces the on-disk budget including fast post-processing", () => {
+  const base = mkdtempSync(join(tmpdir(), "grab-budget-"))
+  try {
+    const script = [
+      'tmp=""',
+      'prev=""',
+      'for a in "$@"; do if [ "$prev" = "-P" ]; then tmp="$a"; fi; prev="$a"; done',
+      '[ -n "$tmp" ] || exit 9',
+      'head -c 200000 /dev/zero > "$tmp/blob.mp4"'
+    ].join("; ")
+    const over = spawnSync("bash", [
+      "-c", Model.SUPERVISOR_WRAPPER, "grab-run", "60", "100000", "1024", base,
+      "bash", "-c", script, "fake", "--paths", "temp:" + Model.DOWNLOAD_TMP_PLACEHOLDER,
+      "-P", Model.DOWNLOAD_HOME_PLACEHOLDER
+    ], { encoding: "utf8", timeout: 6000 })
+    assert.equal(over.status, Model.DOWNLOAD_BUDGET_EXIT)
+    assert.match(over.stderr, /on-disk size limit/)
+    // The oversized output was never moved into the destination.
+    assert.deepEqual(readdirSync(base), [])
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
 })
 
 test("pathToFileUrl encodes paths for external opening", () => {

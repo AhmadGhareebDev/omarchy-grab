@@ -14,10 +14,16 @@ var MAX_DIR = 1024
 var MAX_FOLDER_OUTPUT = 256 * 1024
 var MAX_SUGGESTIONS = 30
 // Hard caps for one download as a whole. The file size is also enforced while
-// the transfer runs, for sites that do not report a size up front.
+// the transfer runs (and for temporary/post-processing files on disk), for
+// sites that do not report a size up front.
 var MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024 * 1024
 var MAX_DOWNLOAD_SIZE = "8G"
 var MAX_DURATION_SECONDS = 6 * 60 * 60
+var MAX_DOWNLOAD_SECONDS = 6 * 60 * 60
+var DOWNLOAD_HOME_PLACEHOLDER = "@GRAB_HOME@"
+var DOWNLOAD_TMP_PLACEHOLDER = "@GRAB_TMP@"
+var DOWNLOAD_TIMEOUT_EXIT = 124
+var DOWNLOAD_BUDGET_EXIT = 125
 
 // The progress template yt-dlp fills in for each update line. The GRAB
 // marker keeps our lines apart from anything else yt-dlp prints.
@@ -484,14 +490,27 @@ var SCAN_WRAPPER = [
 
 // The download supervisor runs yt-dlp in its own process group so a cancel
 // reaches ffmpeg and any other children too. It forwards TERM, waits up to
-// three seconds, then KILLs the group before exiting.
+// three seconds, then KILLs the group before exiting. Every job gets a private
+// staging folder on the destination filesystem: yt-dlp writes temporary,
+// intermediate and final files there, a watcher enforces the 8 GB on-disk
+// budget and wall-clock deadline while it runs, and only a successful job
+// whose complete output fits is moved into the destination.
 var SUPERVISOR_WRAPPER = [
   "exec 3>&2",
-  "errLimit=$1",
-  "shift",
+  "deadline=$1",
+  "maxBytes=$2",
+  "errLimit=$3",
+  "tmpBase=$4",
+  "shift 4",
   "child=0",
-  "on_term() {",
-  "  trap '' TERM INT HUP",
+  "watch=0",
+  "tmp=\"\"",
+  "stop_group() {",
+  "  trap '' TERM INT HUP USR1 USR2",
+  "  if [ \"$watch\" -gt 0 ]; then",
+  "    kill \"$watch\" 2>/dev/null || true",
+  "    wait \"$watch\" 2>/dev/null || true",
+  "  fi",
   "  if [ \"$child\" -gt 0 ]; then",
   "    kill -TERM -- \"-$child\" 2>/dev/null || true",
   "    n=0",
@@ -502,13 +521,74 @@ var SUPERVISOR_WRAPPER = [
   "    kill -KILL -- \"-$child\" 2>/dev/null || true",
   "    wait \"$child\" 2>/dev/null || true",
   "  fi",
-  "  exit 143",
   "}",
-  "trap on_term TERM INT HUP",
-  "setsid \"$@\" 2> >(head -c \"$errLimit\" >&3) &",
+  "on_stop() { stop_group; exit 143; }",
+  "on_deadline() { stop_group; printf 'ERROR: download wall-clock limit exceeded\\n' >&3; exit " + DOWNLOAD_TIMEOUT_EXIT + "; }",
+  "on_budget() { stop_group; printf 'ERROR: download exceeded the on-disk size limit\\n' >&3; exit " + DOWNLOAD_BUDGET_EXIT + "; }",
+  "cleanup() {",
+  "  if [ \"$watch\" -gt 0 ]; then kill \"$watch\" 2>/dev/null || true; fi",
+  "  if [ -n \"$tmp\" ]; then rm -rf -- \"$tmp\" 2>/dev/null || true; fi",
+  "}",
+  "trap on_stop TERM INT HUP",
+  "trap on_deadline USR1",
+  "trap on_budget USR2",
+  "trap cleanup EXIT",
+  "mkdir -p -- \"$tmpBase\" 2>/dev/null || true",
+  "tmp=$(mktemp -d -- \"$tmpBase/.grab-tmp-XXXXXX\") || { printf 'ERROR: cannot create a temporary download folder\\n' >&3; exit 1; }",
+  "args=(\"$@\")",
+  "for i in \"${!args[@]}\"; do",
+  "  if [ \"${args[$i]}\" = \"" + DOWNLOAD_HOME_PLACEHOLDER + "\" ]; then args[$i]=\"$tmp\"; fi",
+  "  if [ \"${args[$i]}\" = \"temp:" + DOWNLOAD_TMP_PLACEHOLDER + "\" ]; then args[$i]=\"temp:$tmp\"; fi",
+  "done",
+  "setsid \"${args[@]}\" 2> >(head -c \"$errLimit\" >&3) &",
   "child=$!",
+  "parent=$$",
+  "(",
+  "  start=$(date +%s%N)",
+  "  while kill -0 \"$parent\" 2>/dev/null; do",
+  "    now=$(date +%s%N)",
+  "    if [ $(((now - start) / 1000000)) -ge $((deadline * 1000)) ]; then",
+  "      kill -USR1 \"$parent\" 2>/dev/null || true",
+  "      break",
+  "    fi",
+  "    usage=$(du -sb -- \"$tmp\" 2>/dev/null | cut -f1)",
+  "    if [ \"${usage:-0}\" -gt \"$maxBytes\" ]; then",
+  "      kill -USR2 \"$parent\" 2>/dev/null || true",
+  "      break",
+  "    fi",
+  "    sleep 0.2",
+  "  done",
+  ") >/dev/null 2>&1 &",
+  "watch=$!",
   "wait \"$child\"",
   "status=$?",
+  "if [ \"$watch\" -gt 0 ]; then",
+  "  kill \"$watch\" 2>/dev/null || true",
+  "  wait \"$watch\" 2>/dev/null || true",
+  "fi",
+  "if [ \"$status\" -eq 0 ]; then",
+  "  usage=$(du -sb -- \"$tmp\" 2>/dev/null | cut -f1)",
+  "  if [ \"${usage:-0}\" -gt \"$maxBytes\" ]; then",
+  "    printf 'ERROR: download exceeded the on-disk size limit\\n' >&3",
+  "    exit " + DOWNLOAD_BUDGET_EXIT,
+  "  fi",
+  "  shopt -s nullglob",
+  "  moved=0",
+  "  largest=\"\"",
+  "  largestSize=0",
+  "  for f in \"$tmp\"/*; do",
+  "    [ -f \"$f\" ] || continue",
+  "    name=${f##*/}",
+  "    case \"$name\" in *.part|*.ytdl) continue ;; esac",
+  "    mv -f -- \"$f\" \"$tmpBase/$name\" || { printf 'ERROR: could not save the downloaded file\\n' >&3; exit 1; }",
+  "    size=$(stat -c %s -- \"$tmpBase/$name\" 2>/dev/null || echo 0)",
+  "    if [ \"$size\" -gt \"$largestSize\" ]; then largest=\"$tmpBase/$name\"; largestSize=$size; fi",
+  "    moved=$((moved + 1))",
+  "  done",
+  "  if [ \"$moved\" -gt 0 ] && [ -n \"$largest\" ]; then",
+  "    printf '" + FILE_MARKER + "%s\\n' \"$largest\"",
+  "  fi",
+  "fi",
   "exit $status"
 ].join("\n")
 
@@ -517,9 +597,10 @@ function wrapScan(rawArgs) {
           String(MAX_INFO_CHARS), String(SCAN_TIMEOUT_SECONDS), String(MAX_ERROR_CHARS), SCAN_FILTER].concat(rawArgs)
 }
 
-function wrapDownload(rawArgs) {
+function wrapDownload(rawArgs, dir) {
   return ["bash", "-c", SUPERVISOR_WRAPPER, "grab-run",
-          String(MAX_ERROR_CHARS)].concat(rawArgs)
+          String(MAX_DOWNLOAD_SECONDS), String(MAX_DOWNLOAD_BYTES),
+          String(MAX_ERROR_CHARS), dir].concat(rawArgs)
 }
 
 function isTimeoutExit(code) {
@@ -554,8 +635,9 @@ function buildDownloadArgs(opts) {
               "--max-filesize", MAX_DOWNLOAD_SIZE,
               "--match-filters", "!is_live & duration <=? " + MAX_DURATION_SECONDS,
               "--progress-template", PROGRESS_TEMPLATE,
-              "--print", "after_move:" + FILE_MARKER + "%(filepath)s",
-              "-P", dir, "-o", "%(title)s [%(id)s].%(ext)s"]
+              "--paths", "temp:" + DOWNLOAD_TMP_PLACEHOLDER,
+              "-P", DOWNLOAD_HOME_PLACEHOLDER,
+              "-o", "%(title)s [%(id)s].%(ext)s"]
 
   if (mode === "best") {
     // Prefer H.264 video with AAC audio (an MP4 every player decodes) over
@@ -584,7 +666,7 @@ function buildDownloadArgs(opts) {
 
   if (section.section !== "") args.push("--download-sections", section.section, "--force-keyframes-at-cuts")
   args.push("--", url)
-  return { ok: true, args: wrapDownload(args), rawArgs: args, section: section.section, dir: dir }
+  return { ok: true, args: wrapDownload(args, dir), rawArgs: args, section: section.section, dir: dir }
 }
 
 function parseProgress(line) {
@@ -643,6 +725,8 @@ function classifyYtdlpError(detail) {
     return "formatUnavailable"
   if (/file is larger than max-filesize/i.test(text)) return "tooBig"
   if (/does not pass filter/i.test(text)) return "tooLong"
+  if (/download exceeded the on-disk size limit/i.test(text)) return "tooBig"
+  if (/download wall-clock limit exceeded/i.test(text)) return "downloadTimeout"
   if (/metadata too large/i.test(text)) return "tooLarge"
   if (/video unavailable|has been removed|does not exist|no longer available|this video is unavailable/i.test(text))
     return "unavailable"
