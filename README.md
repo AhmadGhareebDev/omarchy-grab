@@ -14,7 +14,7 @@ To be upfront: Grab is a small front-end around `yt-dlp`. It does not download a
 - **Extras** (collapsed by default) — optional **Subtitles (EN)** (manual or auto-generated, converted to SRT and embedded in video modes) and **Skip sponsors** (removes SponsorBlock-labelled sponsor segments).
 - **Trim** — a two-handle range slider over the video duration. Drag the handles or move the active one with `←`/`→` (`Shift` = 10 s, `Ctrl` = 60 s), `↑`/`↓` switches handles, and Reset returns to the full video. If the duration is unknown, manual Start/End fields are shown instead.
 - **Save to** — output folder with path autocomplete: type `/` or `~/` to list matching folders, use `↑`/`↓` to pick one and `Tab`/`Enter` to accept it. Remembered as the widget's `downloadDir` setting.
-- **Downloads queue** — queue as many links as you like. Two downloads run at the same time and the rest wait their turn while the panel stays usable. Each job shows its own progress, saved path or error, with per-job Cancel, Cancel all and Clear finished.
+- **Downloads queue** — queue as many links as you like. Two downloads run at the same time and the rest wait their turn while the panel stays usable. Each job shows its own progress, saved path or error, with per-job Cancel, Cancel all and Clear finished. Cancelling stops the whole `yt-dlp`/`ffmpeg` process group, with a forced-kill deadline if a child ignores the first signal.
 - Progress with percent, size, speed and ETA in the panel, and a live percentage on the bar icon while downloading — even after closing the panel.
 - Finished jobs offer **Open file** / **Open folder**; failed or cancelled jobs can be **Retry**'d. Common yt-dlp errors get short, friendly explanations.
 - Keyboard-first; all text is rendered as plain text and user input never goes through a shell.
@@ -99,6 +99,8 @@ YouTube only offers H.264 up to 1080p; 1440p and above are VP9 or AV1. `yt-dlp`'
 
 - Single video only: playlist links use the first entry; `--no-playlist` is always passed.
 - Up to two downloads run at once; additional jobs wait in the queue.
+- Metadata scans are capped at 8 MB of output and 60 seconds total.
+- Downloads are capped at 8 GB and 6 hours; live streams are not supported. The size limit is also checked while downloading when a site does not report the size up front. The limits live at the top of `Model.js`.
 - No login, cookies or browser-cookie import — age-restricted, private or members-only videos fail with `yt-dlp`'s error message shown in the panel.
 - Trimming uses `--download-sections` with `--force-keyframes-at-cuts`.
 - Subtitles are English only (`en`, `en-*`); video modes only (`Best` / `Quality`), not MP3.

@@ -4,12 +4,20 @@
 .pragma library
 
 var MAX_INFO_CHARS = 8 * 1024 * 1024
+var MAX_ERROR_CHARS = 64 * 1024
+var SCAN_TIMEOUT_SECONDS = 60
+var SCAN_KILL_AFTER_SECONDS = 2
 var MAX_FORMATS = 500
 var MAX_CHOICES = 30
 var MAX_URL = 2048
 var MAX_DIR = 1024
 var MAX_FOLDER_OUTPUT = 256 * 1024
 var MAX_SUGGESTIONS = 30
+// Hard caps for one download as a whole. The file size is also enforced while
+// the transfer runs, for sites that do not report a size up front.
+var MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024 * 1024
+var MAX_DOWNLOAD_SIZE = "8G"
+var MAX_DURATION_SECONDS = 6 * 60 * 60
 
 // The progress template yt-dlp fills in for each update line. The GRAB
 // marker keeps our lines apart from anything else yt-dlp prints.
@@ -424,14 +432,106 @@ function buildSection(startText, endText, duration) {
   return { ok: true, section: "*" + (s !== null ? hms(s) : "") + "-" + (e !== null ? hms(e) : "") }
 }
 
+// Fixed shell helpers. User input is only ever passed as positional
+// arguments after the script, never interpolated into the script text.
+// The scan wrapper stops after a total deadline, runs yt-dlp's JSON through
+// a fixed filter that drops bulk fields (like automatic captions) and keeps
+// only what the panel uses, then passes at most MAX_INFO_CHARS + 1 bytes of
+// stdout (plus a capped stderr) to QML. The helper's input is bounded too,
+// so the QML process never buffers an unbounded response.
+var MAX_SCAN_INPUT_BYTES = 32 * 1024 * 1024
+var SCAN_FILTER = [
+  "import json,sys",
+  "MAX_INPUT=" + MAX_SCAN_INPUT_BYTES,
+  "raw=sys.stdin.buffer.read(MAX_INPUT+1)",
+  "if len(raw)>MAX_INPUT:",
+  "  sys.stderr.write('metadata too large\\n')",
+  "  sys.exit(2)",
+  "top=('_type','entries','id','title','uploader','channel','duration','thumbnail','thumbnails','formats')",
+  "ft=('format_id','format_note','ext','vcodec','acodec','height','width','fps','protocol','has_drm','filesize','filesize_approx','tbr','abr','vbr','video_ext','audio_ext')",
+  "def slim(d):",
+  "  if not isinstance(d,dict): return None",
+  "  o={k:d[k] for k in top if k in d}",
+  "  if isinstance(o.get('thumbnail'),str): o['thumbnail']=o['thumbnail'][:4096]",
+  "  else: o.pop('thumbnail',None)",
+  "  ts=o.get('thumbnails')",
+  "  o['thumbnails']=[{k:t.get(k) for k in ('url','width','height') if k in t} for t in ts[:100] if isinstance(t,dict)] if isinstance(ts,list) else []",
+  "  fs=o.get('formats')",
+  "  o['formats']=[{k:f.get(k) for k in ft if k in f} for f in fs[:500] if isinstance(f,dict)] if isinstance(fs,list) else []",
+  "  es=o.get('entries')",
+  "  if isinstance(es,list):",
+  "    e=slim(es[0]) if es else None",
+  "    o['entries']=[e] if e is not None else []",
+  "  else: o.pop('entries',None)",
+  "  return o",
+  "try: out=slim(json.loads(raw))",
+  "except Exception: sys.exit(2)",
+  "if out is None: sys.exit(2)",
+  "try: json.dump(out,sys.stdout,separators=(',',':'),ensure_ascii=False)",
+  "except BrokenPipeError: sys.exit(0)"
+].join("\n")
+var SCAN_WRAPPER = [
+  "exec 3>&2",
+  "limit=$1",
+  "deadline=$2",
+  "errLimit=$3",
+  "filter=$4",
+  "shift 4",
+  "timeout --kill-after=" + SCAN_KILL_AFTER_SECONDS + " \"$deadline\" \"$@\" 2> >(head -c \"$errLimit\" >&3) | python3 -c \"$filter\" 2> >(head -c \"$errLimit\" >&3) | head -c $((limit + 1))",
+  "status=${PIPESTATUS[0]}",
+  "exit $status"
+].join("\n")
+
+// The download supervisor runs yt-dlp in its own process group so a cancel
+// reaches ffmpeg and any other children too. It forwards TERM, waits up to
+// three seconds, then KILLs the group before exiting.
+var SUPERVISOR_WRAPPER = [
+  "exec 3>&2",
+  "errLimit=$1",
+  "shift",
+  "child=0",
+  "on_term() {",
+  "  trap '' TERM INT HUP",
+  "  if [ \"$child\" -gt 0 ]; then",
+  "    kill -TERM -- \"-$child\" 2>/dev/null || true",
+  "    n=0",
+  "    while kill -0 -- \"-$child\" 2>/dev/null && [ \"$n\" -lt 6 ]; do",
+  "      sleep 0.5",
+  "      n=$((n + 1))",
+  "    done",
+  "    kill -KILL -- \"-$child\" 2>/dev/null || true",
+  "    wait \"$child\" 2>/dev/null || true",
+  "  fi",
+  "  exit 143",
+  "}",
+  "trap on_term TERM INT HUP",
+  "setsid \"$@\" 2> >(head -c \"$errLimit\" >&3) &",
+  "child=$!",
+  "wait \"$child\"",
+  "status=$?",
+  "exit $status"
+].join("\n")
+
+function wrapScan(rawArgs) {
+  return ["bash", "-c", SCAN_WRAPPER, "grab-scan",
+          String(MAX_INFO_CHARS), String(SCAN_TIMEOUT_SECONDS), String(MAX_ERROR_CHARS), SCAN_FILTER].concat(rawArgs)
+}
+
+function wrapDownload(rawArgs) {
+  return ["bash", "-c", SUPERVISOR_WRAPPER, "grab-run",
+          String(MAX_ERROR_CHARS)].concat(rawArgs)
+}
+
+function isTimeoutExit(code) {
+  return code === 124 || code === 137
+}
+
 function buildScanArgs(url) {
   var clean = normalizeUrl(url)
   if (!clean) return { ok: false, code: "url" }
-  return {
-    ok: true,
-    args: ["yt-dlp", "--no-playlist", "--playlist-items", "1", "--no-warnings", "--no-colors",
-           "--socket-timeout", "15", "-J", "--", clean]
-  }
+  var rawArgs = ["yt-dlp", "--no-playlist", "--playlist-items", "1", "--no-warnings", "--no-colors",
+                 "--socket-timeout", "15", "-J", "--", clean]
+  return { ok: true, args: wrapScan(rawArgs), rawArgs: rawArgs }
 }
 
 function buildDownloadArgs(opts) {
@@ -444,9 +544,15 @@ function buildDownloadArgs(opts) {
   var section = buildSection(o.start, o.end, o.duration)
   if (!section.ok) return section
 
+  var knownDuration = Number(o.duration)
+  if (isFinite(knownDuration) && knownDuration > MAX_DURATION_SECONDS)
+    return { ok: false, code: "tooLong" }
+
   var mode = String(o.mode || "best")
   var args = ["yt-dlp", "--no-playlist", "--playlist-items", "1", "--no-warnings", "--no-colors",
-              "--newline", "--progress", "--no-simulate", "--socket-timeout", "15",
+              "--no-quiet", "--newline", "--progress", "--no-simulate", "--socket-timeout", "15",
+              "--max-filesize", MAX_DOWNLOAD_SIZE,
+              "--match-filters", "!is_live & duration <=? " + MAX_DURATION_SECONDS,
               "--progress-template", PROGRESS_TEMPLATE,
               "--print", "after_move:" + FILE_MARKER + "%(filepath)s",
               "-P", dir, "-o", "%(title)s [%(id)s].%(ext)s"]
@@ -478,7 +584,7 @@ function buildDownloadArgs(opts) {
 
   if (section.section !== "") args.push("--download-sections", section.section, "--force-keyframes-at-cuts")
   args.push("--", url)
-  return { ok: true, args: args, section: section.section, dir: dir }
+  return { ok: true, args: wrapDownload(args), rawArgs: args, section: section.section, dir: dir }
 }
 
 function parseProgress(line) {
@@ -535,6 +641,9 @@ function classifyYtdlpError(detail) {
   if (/too many requests|http error 429|rate.?limit/i.test(text)) return "rateLimit"
   if (/requested format is not available|format .* is not available/i.test(text))
     return "formatUnavailable"
+  if (/file is larger than max-filesize/i.test(text)) return "tooBig"
+  if (/does not pass filter/i.test(text)) return "tooLong"
+  if (/metadata too large/i.test(text)) return "tooLarge"
   if (/video unavailable|has been removed|does not exist|no longer available|this video is unavailable/i.test(text))
     return "unavailable"
   if (/unable to download webpage|failed to establish a new connection|timed out|network is unreachable|temporary failure in name resolution|connection refused/i.test(text))

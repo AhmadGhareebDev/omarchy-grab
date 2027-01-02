@@ -1,10 +1,11 @@
 // Run with: node tests/model.test.mjs
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
 
 const source = readFileSync(new URL("../Model.js", import.meta.url), "utf8")
 // Evaluate in this realm so the returned objects and arrays compare directly.
-const Model = new Function(source.replace(/^\.pragma library\s*$/m, "") + "\n;return ({normalizeUrl, looksLikeUrl, normalizeDir, parseFolderQuery, buildFolderListArgs, folderSuggestions, parseInfo, pickThumbnail, videoChoices, filterChoices, formatDuration, formatSize, parseTime, buildSection, buildScanArgs, buildDownloadArgs, parseProgress, parseFile, cleanError, isUnsupportedUrlError, classifyYtdlpError, pathToFileUrl, validFormatId, PROGRESS_TEMPLATE, BEST_SELECTOR})")()
+const Model = new Function(source.replace(/^\.pragma library\s*$/m, "") + "\n;return ({normalizeUrl, looksLikeUrl, normalizeDir, parseFolderQuery, buildFolderListArgs, folderSuggestions, parseInfo, pickThumbnail, videoChoices, filterChoices, formatDuration, formatSize, parseTime, buildSection, buildScanArgs, buildDownloadArgs, parseProgress, parseFile, cleanError, isUnsupportedUrlError, classifyYtdlpError, pathToFileUrl, validFormatId, isTimeoutExit, PROGRESS_TEMPLATE, BEST_SELECTOR, MAX_INFO_CHARS, MAX_ERROR_CHARS, SCAN_TIMEOUT_SECONDS, MAX_DOWNLOAD_BYTES, MAX_DOWNLOAD_SIZE, MAX_DURATION_SECONDS, MAX_SCAN_INPUT_BYTES, SCAN_FILTER, SCAN_WRAPPER, SUPERVISOR_WRAPPER})")()
 
 let passed = 0
 function test(name, fn) {
@@ -181,12 +182,29 @@ test("buildSection validates and formats a trim range", () => {
   assert.deepEqual(Model.buildSection("5.5", "6", 0), { ok: true, section: "*00:00:05.500-00:00:06" })
 })
 
-test("buildScanArgs keeps the URL behind --", () => {
+test("buildScanArgs keeps the URL behind -- and bounds time and output", () => {
   const result = Model.buildScanArgs("https://example.com/watch?v=a&list=b")
   assert.equal(result.ok, true)
-  assert.equal(result.args[0], "yt-dlp")
-  assert.equal(result.args[result.args.length - 2], "--")
-  assert.equal(result.args[result.args.length - 1], "https://example.com/watch?v=a&list=b")
+  assert.equal(result.args[0], "bash")
+  assert.equal(result.args[1], "-c")
+  assert.equal(result.args[2], Model.SCAN_WRAPPER)
+  assert.equal(result.args[3], "grab-scan")
+  assert.equal(result.args[4], String(Model.MAX_INFO_CHARS))
+  assert.equal(result.args[5], String(Model.SCAN_TIMEOUT_SECONDS))
+  assert.equal(result.args[6], String(Model.MAX_ERROR_CHARS))
+  assert.equal(result.args[7], Model.SCAN_FILTER)
+  assert.deepEqual(result.args.slice(8), result.rawArgs)
+  assert.deepEqual(result.rawArgs, [
+    "yt-dlp", "--no-playlist", "--playlist-items", "1", "--no-warnings", "--no-colors",
+    "--socket-timeout", "15", "-J", "--", "https://example.com/watch?v=a&list=b"
+  ])
+  assert.ok(Model.SCAN_WRAPPER.includes("timeout --kill-after=2"))
+  assert.ok(Model.SCAN_WRAPPER.includes("head -c $((limit + 1))"))
+  assert.ok(Model.SCAN_FILTER.includes("MAX_INPUT=" + Model.MAX_SCAN_INPUT_BYTES))
+  assert.equal(Model.isTimeoutExit(124), true)
+  assert.equal(Model.isTimeoutExit(137), true)
+  assert.equal(Model.isTimeoutExit(0), false)
+  assert.equal(Model.isTimeoutExit(143), false)
   assert.deepEqual(Model.buildScanArgs("--version"), { ok: false, code: "url" })
 })
 
@@ -195,57 +213,79 @@ test("buildDownloadArgs builds best, audio and quality downloads", () => {
 
   const best = Model.buildDownloadArgs({ ...base, mode: "best" })
   assert.equal(best.ok, true)
-  assert.equal(best.args[0], "yt-dlp")
-  assert.equal(best.args[best.args.length - 1], "https://example.com/v")
-  assert.equal(best.args[best.args.length - 2], "--")
-  assert.ok(best.args.includes("-P"))
-  assert.equal(best.args[best.args.indexOf("-P") + 1], "/home/u/Videos")
-  assert.equal(best.args[best.args.indexOf("-f") + 1], Model.BEST_SELECTOR)
-  assert.ok(best.args.includes("--no-simulate"))
-  assert.ok(best.args.includes("--progress"))
-  assert.ok(!best.args.includes("--download-sections"))
+  assert.equal(best.args[0], "bash")
+  assert.equal(best.args[1], "-c")
+  assert.equal(best.args[2], Model.SUPERVISOR_WRAPPER)
+  assert.equal(best.args[3], "grab-run")
+  assert.equal(best.args[4], String(Model.MAX_ERROR_CHARS))
+  assert.deepEqual(best.args.slice(5), best.rawArgs)
+  assert.equal(best.rawArgs[0], "yt-dlp")
+  assert.equal(best.rawArgs[best.rawArgs.length - 1], "https://example.com/v")
+  assert.equal(best.rawArgs[best.rawArgs.length - 2], "--")
+  assert.ok(best.rawArgs.includes("-P"))
+  assert.equal(best.rawArgs[best.rawArgs.indexOf("-P") + 1], "/home/u/Videos")
+  assert.equal(best.rawArgs[best.rawArgs.indexOf("-f") + 1], Model.BEST_SELECTOR)
+  assert.ok(best.rawArgs.includes("--no-simulate"))
+  assert.ok(best.rawArgs.includes("--no-quiet"))
+  assert.ok(best.rawArgs.includes("--progress"))
+  assert.ok(!best.rawArgs.includes("--download-sections"))
+  assert.ok(Model.SUPERVISOR_WRAPPER.includes("setsid \"$@\""))
+  assert.ok(Model.SUPERVISOR_WRAPPER.includes("kill -KILL -- \"-$child\""))
 
   const audio = Model.buildDownloadArgs({ ...base, mode: "audio" })
   assert.equal(audio.ok, true)
-  assert.equal(audio.args[audio.args.indexOf("-f") + 1], "bestaudio/best")
-  assert.ok(audio.args.includes("-x"))
-  assert.equal(audio.args[audio.args.indexOf("--audio-format") + 1], "mp3")
-  assert.equal(audio.args[audio.args.indexOf("--audio-quality") + 1], "0")
+  assert.equal(audio.rawArgs[audio.rawArgs.indexOf("-f") + 1], "bestaudio/best")
+  assert.ok(audio.rawArgs.includes("-x"))
+  assert.equal(audio.rawArgs[audio.rawArgs.indexOf("--audio-format") + 1], "mp3")
+  assert.equal(audio.rawArgs[audio.rawArgs.indexOf("--audio-quality") + 1], "0")
 
   const quality = Model.buildDownloadArgs({ ...base, mode: "quality", formatId: "137", needsAudio: true })
   assert.equal(quality.ok, true)
-  assert.equal(quality.args[quality.args.indexOf("-f") + 1], "137+bestaudio[acodec^=mp4a]/137+bestaudio/137")
+  assert.equal(quality.rawArgs[quality.rawArgs.indexOf("-f") + 1], "137+bestaudio[acodec^=mp4a]/137+bestaudio/137")
   const progressive = Model.buildDownloadArgs({ ...base, mode: "quality", formatId: "18", needsAudio: false })
-  assert.equal(progressive.args[progressive.args.indexOf("-f") + 1], "18")
+  assert.equal(progressive.rawArgs[progressive.rawArgs.indexOf("-f") + 1], "18")
   assert.equal(Model.buildDownloadArgs({ ...base, mode: "quality", formatId: "137; rm -rf /", needsAudio: true }).code, "format")
   assert.equal(Model.buildDownloadArgs({ ...base, mode: "quality", formatId: "", needsAudio: true }).code, "format")
+})
+
+test("buildDownloadArgs enforces size and duration limits", () => {
+  const base = { url: "https://example.com/v", dir: "/tmp", mode: "best", duration: 100 }
+  const result = Model.buildDownloadArgs(base)
+  assert.equal(result.ok, true)
+  assert.equal(result.rawArgs[result.rawArgs.indexOf("--max-filesize") + 1], Model.MAX_DOWNLOAD_SIZE)
+  assert.equal(Model.MAX_DOWNLOAD_SIZE, "8G")
+  assert.equal(result.rawArgs[result.rawArgs.indexOf("--match-filters") + 1], "!is_live & duration <=? " + Model.MAX_DURATION_SECONDS)
+  assert.deepEqual(Model.buildDownloadArgs({ ...base, duration: Model.MAX_DURATION_SECONDS + 1 }), { ok: false, code: "tooLong" })
+  // Unknown duration is left for yt-dlp's filter, which still rejects live streams.
+  assert.equal(Model.buildDownloadArgs({ ...base, duration: 0 }).ok, true)
+  assert.equal(Model.buildDownloadArgs({ ...base, duration: undefined }).ok, true)
 })
 
 test("buildDownloadArgs applies the trim section", () => {
   const result = Model.buildDownloadArgs({ url: "https://example.com/v", dir: "/tmp", mode: "best", start: "0:10", end: "0:20", duration: 100 })
   assert.equal(result.ok, true)
-  assert.equal(result.args[result.args.indexOf("--download-sections") + 1], "*00:00:10-00:00:20")
-  assert.ok(result.args.includes("--force-keyframes-at-cuts"))
+  assert.equal(result.rawArgs[result.rawArgs.indexOf("--download-sections") + 1], "*00:00:10-00:00:20")
+  assert.ok(result.rawArgs.includes("--force-keyframes-at-cuts"))
 })
 
 test("buildDownloadArgs adds subtitles and SponsorBlock options", () => {
   const base = { url: "https://example.com/v", dir: "/tmp", mode: "best" }
   const plain = Model.buildDownloadArgs(base)
-  assert.ok(!plain.args.includes("--write-subs"))
-  assert.ok(!plain.args.includes("--sponsorblock-remove"))
+  assert.ok(!plain.rawArgs.includes("--write-subs"))
+  assert.ok(!plain.rawArgs.includes("--sponsorblock-remove"))
 
   const extras = Model.buildDownloadArgs({ ...base, subtitles: true, sponsorblock: true })
-  assert.ok(extras.args.includes("--write-subs"))
-  assert.ok(extras.args.includes("--write-auto-subs"))
-  assert.equal(extras.args[extras.args.indexOf("--sub-langs") + 1], "en.*,en")
-  assert.ok(extras.args.includes("--embed-subs"))
-  assert.equal(extras.args[extras.args.indexOf("--convert-subs") + 1], "srt")
-  assert.equal(extras.args[extras.args.indexOf("--sponsorblock-remove") + 1], "sponsor")
+  assert.ok(extras.rawArgs.includes("--write-subs"))
+  assert.ok(extras.rawArgs.includes("--write-auto-subs"))
+  assert.equal(extras.rawArgs[extras.rawArgs.indexOf("--sub-langs") + 1], "en.*,en")
+  assert.ok(extras.rawArgs.includes("--embed-subs"))
+  assert.equal(extras.rawArgs[extras.rawArgs.indexOf("--convert-subs") + 1], "srt")
+  assert.equal(extras.rawArgs[extras.rawArgs.indexOf("--sponsorblock-remove") + 1], "sponsor")
 
   const audio = Model.buildDownloadArgs({ ...base, mode: "audio", subtitles: true, sponsorblock: true })
-  assert.ok(!audio.args.includes("--write-subs"))
-  assert.ok(!audio.args.includes("--embed-subs"))
-  assert.ok(audio.args.includes("--sponsorblock-remove"))
+  assert.ok(!audio.rawArgs.includes("--write-subs"))
+  assert.ok(!audio.rawArgs.includes("--embed-subs"))
+  assert.ok(audio.rawArgs.includes("--sponsorblock-remove"))
 })
 
 test("buildDownloadArgs reports invalid fields as codes", () => {
@@ -345,9 +385,103 @@ test("classifyYtdlpError maps common failures to friendly codes", () => {
   assert.equal(Model.classifyYtdlpError("ERROR: HTTP Error 429: Too Many Requests"), "rateLimit")
   assert.equal(Model.classifyYtdlpError("ERROR: Requested format is not available"), "formatUnavailable")
   assert.equal(Model.classifyYtdlpError("ERROR: [youtube] abc: Video unavailable"), "unavailable")
+  assert.equal(Model.classifyYtdlpError("[download] File is larger than max-filesize (24854 bytes > 1024 bytes). Aborting."), "tooBig")
+  assert.equal(Model.classifyYtdlpError("Video does not pass filter (duration <=? 21600), skipping .."), "tooLong")
+  assert.equal(Model.classifyYtdlpError("metadata too large"), "tooLarge")
   assert.equal(Model.classifyYtdlpError("ERROR: Unable to download webpage: timed out"), "network")
   assert.equal(Model.classifyYtdlpError("ERROR: something odd"), "")
   assert.equal(Model.classifyYtdlpError(""), "")
+})
+
+test("scan wrapper filters bulk metadata, caps output/stderr and enforces its deadline", () => {
+  const meta = {
+    id: "abc",
+    title: "Test video",
+    duration: 120,
+    thumbnail: "https://example.com/t.jpg",
+    automatic_captions: { en: [{ url: "https://example.com/captions", ext: "json3" }] },
+    formats: [{
+      format_id: "137",
+      vcodec: "avc1.640028",
+      acodec: "none",
+      height: 1080,
+      fps: 30,
+      ext: "mp4",
+      protocol: "https",
+      url: "https://example.com/video",
+      http_headers: { "User-Agent": "secret" }
+    }]
+  }
+  const filtered = spawnSync("bash", [
+    "-c", Model.SCAN_WRAPPER, "grab-scan", "4096", "5", "1024", Model.SCAN_FILTER,
+    "bash", "-c", "printf %s \"$META\""
+  ], { encoding: "utf8", timeout: 10000, env: { ...process.env, META: JSON.stringify(meta) } })
+  assert.equal(filtered.status, 0)
+  assert.equal(filtered.stderr, "")
+  const slim = JSON.parse(filtered.stdout)
+  assert.equal(slim.automatic_captions, undefined)
+  assert.equal(slim.formats[0].url, undefined)
+  assert.equal(slim.formats[0].http_headers, undefined)
+  assert.equal(slim.formats[0].format_id, "137")
+  assert.equal(slim.formats[0].height, 1080)
+  const parsed = Model.parseInfo(filtered.stdout)
+  assert.equal(parsed.ok, true)
+  assert.equal(parsed.title, "Test video")
+  assert.equal(parsed.thumbnail, "https://example.com/t.jpg")
+  assert.equal(parsed.choices[0].formatId, "137")
+
+  const capped = spawnSync("bash", [
+    "-c", Model.SCAN_WRAPPER, "grab-scan", "50", "5", "1024", Model.SCAN_FILTER,
+    "bash", "-c", "printf %s \"$META\""
+  ], { encoding: "utf8", timeout: 10000, env: { ...process.env, META: JSON.stringify({ title: "a".repeat(1000) }) } })
+  // MAX + 1 bytes tells the panel the reply was too large.
+  assert.equal(capped.stdout.length, 51)
+  assert.equal(Model.isTimeoutExit(capped.status), false)
+
+  const timedOut = spawnSync("bash", [
+    "-c", Model.SCAN_WRAPPER, "grab-scan", "100", "1", "1024", Model.SCAN_FILTER,
+    "sleep", "10"
+  ], { encoding: "utf8", timeout: 10000 })
+  assert.equal(Model.isTimeoutExit(timedOut.status), true)
+
+  const noisyErr = spawnSync("bash", [
+    "-c", Model.SCAN_WRAPPER, "grab-scan", "100", "5", "16", Model.SCAN_FILTER,
+    "bash", "-c", "yes err | head -c 1000 >&2; printf '{\"title\":\"x\"}'"
+  ], { encoding: "utf8", timeout: 10000 })
+  assert.equal(noisyErr.stderr.length, 16)
+})
+
+test("download supervisor preserves the exit code and kills the whole group on cancel", () => {
+  const normal = spawnSync("bash", [
+    "-c", Model.SUPERVISOR_WRAPPER, "grab-run", "1024", "bash", "-c", "printf ok; exit 3"
+  ], { encoding: "utf8", timeout: 10000 })
+  assert.equal(normal.status, 3)
+  assert.equal(normal.stdout, "ok")
+
+  const marker = "grab_test_group_" + process.pid
+  const inner = "trap '' TERM INT HUP; (trap '' TERM INT HUP; while :; do sleep 1; done) & while :; do sleep 1; done"
+  const driver = [
+    "start=$(date +%s%N)",
+    "bash -c \"$GRAB_SUPERVISOR\" grab-run 1024 bash -c \"$GRAB_INNER\" \"$GRAB_MARKER\" >/dev/null 2>&1 &",
+    "sup=$!",
+    "sleep 0.4",
+    "kill -TERM \"$sup\"",
+    "wait \"$sup\"; rc=$?",
+    "end=$(date +%s%N)",
+    "sleep 0.2",
+    "left=$(pgrep -f \"$GRAB_MARKER\" | wc -l)",
+    "echo \"$rc $(( (end-start)/1000000 )) $left\""
+  ].join("\n")
+  const cancelled = spawnSync("bash", ["-c", driver], {
+    encoding: "utf8",
+    timeout: 15000,
+    env: { ...process.env, GRAB_SUPERVISOR: Model.SUPERVISOR_WRAPPER, GRAB_INNER: inner, GRAB_MARKER: marker }
+  })
+  assert.equal(cancelled.status, 0)
+  const [rc, elapsed, left] = cancelled.stdout.trim().split(" ").map(Number)
+  assert.equal(rc, 143)
+  assert.ok(elapsed >= 2500 && elapsed < 7000, "cancel deadline took " + elapsed + "ms")
+  assert.equal(left, 0)
 })
 
 test("pathToFileUrl encodes paths for external opening", () => {

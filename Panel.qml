@@ -361,6 +361,17 @@ Panel {
     root.scanning = false
     if (panel.loadedContent) panel.loadedContent.forceActiveFocus()
     if (!root.urlFieldItem || String(root.urlFieldItem.text).trim() !== root.scannedUrl) return
+    // The wrapper stops stdout at MAX_INFO_CHARS + 1 bytes, so an oversized
+    // reply is cut off before it reaches the parser (and may have ended the
+    // process early with a broken pipe).
+    if (root.scanOutText.length > Model.MAX_INFO_CHARS) {
+      root.setError("panel.error.tooLarge", "")
+      return
+    }
+    if (Model.isTimeoutExit(root.scanExitCode)) {
+      root.setError("panel.error.timeout", "")
+      return
+    }
     if (root.scanExitCode !== 0) {
       var detail = Model.cleanError(root.scanErrText)
       var friendly = root.friendlyErrorKey(Model.classifyYtdlpError(detail))
@@ -579,6 +590,10 @@ Panel {
     if (kind === "geo") return "panel.error.geo"
     if (kind === "rateLimit") return "panel.error.rateLimit"
     if (kind === "formatUnavailable") return "panel.error.formatUnavailable"
+    if (kind === "tooBig") return "panel.error.tooBig"
+    if (kind === "tooLong") return "panel.error.tooLong"
+    if (kind === "tooLarge") return "panel.error.tooLarge"
+    if (kind === "timeout") return "panel.error.timeout"
     if (kind === "unavailable") return "panel.error.unavailable"
     if (kind === "network") return "panel.error.network"
     return ""
@@ -586,7 +601,8 @@ Panel {
 
   function jobErrorText(job) {
     var detail = job ? job.errorDetail : ""
-    var key = root.friendlyErrorKey(Model.classifyYtdlpError(detail))
+    var kind = job && job.errorCode ? job.errorCode : Model.classifyYtdlpError(detail)
+    var key = root.friendlyErrorKey(kind)
     if (key !== "") return strings.t(key)
     if (detail !== "") return strings.t("panel.error.downloadFailed").arg(detail)
     return strings.t("panel.error.downloadFailedPlain")
