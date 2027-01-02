@@ -1,10 +1,10 @@
-# Grab
+# omarchy-grab
 
 An Omarchy shell plugin (bar widget + popup panel) that wraps [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) so you can scan a video's formats and download it without opening a terminal.
 
-To be upfront: Grab is a small front-end around `yt-dlp`. It does not download anything by itself, and support for a site is whatever `yt-dlp` supports.
+To be upfront: omarchy-grab is a small front-end around `yt-dlp`. It does not download anything by itself, and support for a site is whatever `yt-dlp` supports.
 
-![Grab panel with a YouTube link scanned in Best mode](preview.png)
+![omarchy-grab panel with a YouTube link scanned in Best mode](preview.png)
 
 ## Screenshots
 
@@ -34,7 +34,7 @@ To be upfront: Grab is a small front-end around `yt-dlp`. It does not download a
 
 ## Supported sites
 
-Grab downloads whatever `yt-dlp` can handle. `yt-dlp` supports thousands of sites, but not every link is downloadable — if a site is unsupported, scanning shows a clear error.
+omarchy-grab downloads whatever `yt-dlp` can handle. `yt-dlp` supports thousands of sites, but not every link is downloadable — if a site is unsupported, scanning shows a clear error.
 
 - Browse the generated list: [yt-dlp supported sites](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md)
 - Or list the extractors installed on your machine: `yt-dlp --list-extractors`
@@ -87,7 +87,7 @@ Then click the download icon on the bar (or summon it from your keyboard, e.g. `
 omarchy plugin remove ahmad.grab
 ```
 
-This removes the plugin folder and takes the widget off the bar. Nothing else is written by Grab except the downloaded files you asked for.
+This removes the plugin folder and takes the widget off the bar. Nothing else is written by omarchy-grab except the downloaded files you asked for.
 
 ### Settings
 
@@ -101,7 +101,7 @@ Leave it empty to use your `xdg-user-dir DOWNLOAD` folder (usually `~/Downloads`
 
 ## A note on codecs and "black screen" playback
 
-YouTube only offers H.264 up to 1080p; 1440p and above are VP9 or AV1. `yt-dlp`'s own "best" pick is often AV1, which some players show as a black picture with audio. Grab therefore makes **Best** prefer H.264 + AAC MP4 (up to 1080p on YouTube), falling back to other codecs only when no H.264 stream exists. In **Quality**, every codec family is listed (H.264 first) so you can deliberately pick 1440p/4K VP9 or AV1.
+YouTube only offers H.264 up to 1080p; 1440p and above are VP9 or AV1. `yt-dlp`'s own "best" pick is often AV1, which some players show as a black picture with audio. omarchy-grab therefore makes **Best** prefer H.264 + AAC MP4 (up to 1080p on YouTube), falling back to other codecs only when no H.264 stream exists. In **Quality**, every codec family is listed (H.264 first) so you can deliberately pick 1440p/4K VP9 or AV1.
 
 ## Limitations
 

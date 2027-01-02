@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "ahmad.grab",
-  "name": "Grab",
+  "name": "omarchy-grab",
   "version": "0.1.0",
   "author": "ahmad",
   "license": "MIT",
@@ -22,7 +22,7 @@
     "barWidget": "BarWidget.qml"
   },
   "barWidget": {
-    "displayName": "Grab",
+    "displayName": "omarchy-grab",
     "description": "Download video or audio with yt-dlp",
     "category": "Tools",
     "allowMultiple": false,
