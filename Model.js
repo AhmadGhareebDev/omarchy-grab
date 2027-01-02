@@ -9,6 +9,7 @@ var SCAN_TIMEOUT_SECONDS = 60
 var SCAN_KILL_AFTER_SECONDS = 2
 var MAX_FORMATS = 500
 var MAX_CHOICES = 30
+var MAX_PLAYLIST_ENTRIES = 100
 var MAX_URL = 2048
 var MAX_DIR = 1024
 var MAX_FOLDER_OUTPUT = 256 * 1024
@@ -325,6 +326,32 @@ function filterChoices(choices, query) {
   return out
 }
 
+function playlistEntryUrl(entry) {
+  if (!entry || typeof entry !== "object") return ""
+  return normalizeUrl(entry.webpage_url) || normalizeUrl(entry.url) || normalizeUrl(entry.original_url)
+}
+
+function parsePlaylistEntries(rawEntries) {
+  var entries = []
+  if (!Array.isArray(rawEntries)) return entries
+  for (var i = 0; i < rawEntries.length && entries.length < MAX_PLAYLIST_ENTRIES; i++) {
+    var item = rawEntries[i]
+    if (!item || typeof item !== "object") continue
+    var title = cleanText(item.title, 160) || cleanText(item.id, 64) || "#" + (i + 1)
+    var duration = Number(item.duration)
+    if (!isFinite(duration) || duration <= 0) duration = 0
+    entries.push({
+      index: i + 1,
+      title: title,
+      uploader: cleanText(item.uploader || item.channel, 80),
+      duration: duration,
+      url: playlistEntryUrl(item),
+      thumbnail: normalizeImageUrl(item.thumbnail)
+    })
+  }
+  return entries
+}
+
 function parseInfo(raw) {
   var text = String(raw || "")
   if (text.length > MAX_INFO_CHARS) return { ok: false, code: "tooLarge" }
@@ -336,11 +363,49 @@ function parseInfo(raw) {
   }
   if (!data || typeof data !== "object" || Array.isArray(data)) return { ok: false, code: "badJson" }
 
-  // A playlist URL with --playlist-items 1 can still come back as a playlist
-  // wrapper around its one entry.
-  if (data._type === "playlist" && Array.isArray(data.entries) && data.entries.length > 0
-      && data.entries[0] && typeof data.entries[0] === "object")
-    data = data.entries[0]
+  if (data._type === "playlist" && Array.isArray(data.entries)) {
+    var entries = parsePlaylistEntries(data.entries)
+    if (entries.length === 0) return { ok: false, code: "emptyPlaylist" }
+
+    // A playlist wrapper with a single entry is just that video. Its flat
+    // entry may not carry formats, so choices can legitimately be empty.
+    if (entries.length === 1) {
+      var only = data.entries[0] && typeof data.entries[0] === "object" ? data.entries[0] : {}
+      var one = entries[0]
+      var oneTitle = one.title || cleanText(data.title, 160) || cleanText(data.id, 64)
+      var oneDuration = one.duration > 0 ? one.duration : Number(only.duration)
+      if (!isFinite(oneDuration) || oneDuration <= 0) oneDuration = 0
+      return {
+        ok: true,
+        isPlaylist: false,
+        title: oneTitle,
+        uploader: one.uploader || cleanText(data.uploader || data.channel, 80),
+        duration: oneDuration,
+        thumbnail: one.thumbnail || pickThumbnail(data),
+        choices: videoChoices(only.formats)
+      }
+    }
+
+    var rawCount = Number(data.entries_total)
+    var declared = Number(data.playlist_count)
+    var total = Math.max(isFinite(rawCount) && rawCount > 0 ? Math.round(rawCount) : 0,
+                         isFinite(declared) && declared > 0 ? Math.round(declared) : 0,
+                         entries.length)
+    var playlistTitle = cleanText(data.title, 160) || cleanText(data.id, 64) || entries[0].title
+    var playlistUploader = cleanText(data.uploader || data.channel, 80) || entries[0].uploader
+    return {
+      ok: true,
+      isPlaylist: true,
+      title: playlistTitle,
+      uploader: playlistUploader,
+      duration: 0,
+      thumbnail: pickThumbnail(data) || entries[0].thumbnail,
+      choices: [],
+      playlistCount: total,
+      entriesTruncated: total > entries.length,
+      entries: entries
+    }
+  }
 
   var title = cleanText(data.title, 160)
   if (!title) title = cleanText(data.id, 64)
@@ -348,6 +413,7 @@ function parseInfo(raw) {
   if (!isFinite(duration) || duration <= 0) duration = 0
   return {
     ok: true,
+    isPlaylist: false,
     title: title,
     uploader: cleanText(data.uploader || data.channel, 80),
     duration: duration,
@@ -453,8 +519,15 @@ var SCAN_FILTER = [
   "if len(raw)>MAX_INPUT:",
   "  sys.stderr.write('metadata too large\\n')",
   "  sys.exit(2)",
-  "top=('_type','entries','id','title','uploader','channel','duration','thumbnail','thumbnails','formats')",
+  "top=('_type','id','title','uploader','channel','duration','thumbnail','thumbnails','formats','playlist_count','webpage_url','url','original_url')",
+  "ef=('_type','ie_key','id','url','webpage_url','original_url','title','uploader','channel','duration','thumbnail')",
   "ft=('format_id','format_note','ext','vcodec','acodec','height','width','fps','protocol','has_drm','filesize','filesize_approx','tbr','abr','vbr','video_ext','audio_ext')",
+  "def slim_entry(d):",
+  "  if not isinstance(d,dict): return None",
+  "  o={k:d[k] for k in ef if k in d}",
+  "  if isinstance(o.get('thumbnail'),str): o['thumbnail']=o['thumbnail'][:4096]",
+  "  else: o.pop('thumbnail',None)",
+  "  return o",
   "def slim(d):",
   "  if not isinstance(d,dict): return None",
   "  o={k:d[k] for k in top if k in d}",
@@ -464,10 +537,10 @@ var SCAN_FILTER = [
   "  o['thumbnails']=[{k:t.get(k) for k in ('url','width','height') if k in t} for t in ts[:100] if isinstance(t,dict)] if isinstance(ts,list) else []",
   "  fs=o.get('formats')",
   "  o['formats']=[{k:f.get(k) for k in ft if k in f} for f in fs[:500] if isinstance(f,dict)] if isinstance(fs,list) else []",
-  "  es=o.get('entries')",
+  "  es=d.get('entries')",
   "  if isinstance(es,list):",
-  "    e=slim(es[0]) if es else None",
-  "    o['entries']=[e] if e is not None else []",
+  "    o['entries_total']=len(es)",
+  "    o['entries']=[e for e in (slim_entry(x) for x in es[:" + MAX_PLAYLIST_ENTRIES + "]) if e is not None]",
   "  else: o.pop('entries',None)",
   "  return o",
   "try: out=slim(json.loads(raw))",
@@ -628,11 +701,30 @@ function isTimeoutExit(code) {
   return code === 124 || code === 137
 }
 
+// A watch link copied while watching a video inside a playlist
+// (youtube.com/watch?v=…&list=… or youtu.be/…?list=…) still points at that
+// one video. Treat it as a single video so the link keeps its old behavior;
+// copying the playlist URL itself (playlist?list=…) scans the playlist.
+function isVideoLink(url) {
+  var text = String(url || "")
+  var watch = text.match(/^https?:\/\/(?:[^\/?#]+\.)?youtube\.com\/watch\?([^#]*)/i)
+  if (watch) {
+    var query = watch[1]
+    return /(?:^|&)v=[^&#]+/.test(query)
+  }
+  return /^https?:\/\/(?:[^\/?#]+\.)?youtu\.be\/[^\/?#]+/i.test(text)
+}
+
 function buildScanArgs(url) {
   var clean = normalizeUrl(url)
   if (!clean) return { ok: false, code: "url" }
-  var rawArgs = ["yt-dlp", "--no-playlist", "--playlist-items", "1", "--no-warnings", "--no-colors",
-                 "--socket-timeout", "15", "-J", "--", clean]
+  // --flat-playlist keeps a playlist to one lightweight JSON listing; a
+  // single video URL still comes back with its full format list.
+  var rawArgs = isVideoLink(clean)
+    ? ["yt-dlp", "--no-playlist", "--playlist-items", "1", "--no-warnings", "--no-colors",
+       "--socket-timeout", "15", "-J", "--", clean]
+    : ["yt-dlp", "--flat-playlist", "--yes-playlist", "--no-warnings", "--no-colors",
+       "--socket-timeout", "15", "-J", "--", clean]
   return { ok: true, args: wrapScan(rawArgs), rawArgs: rawArgs }
 }
 
@@ -650,8 +742,18 @@ function buildDownloadArgs(opts) {
   if (isFinite(knownDuration) && knownDuration > MAX_DURATION_SECONDS)
     return { ok: false, code: "tooLong" }
 
+  var playlistItem = 0
+  if (o.playlistItem !== undefined && o.playlistItem !== null && o.playlistItem !== "") {
+    playlistItem = Number(o.playlistItem)
+    if (!isFinite(playlistItem) || Math.floor(playlistItem) !== playlistItem
+        || playlistItem < 1 || playlistItem > 100000)
+      return { ok: false, code: "playlistItem" }
+  }
+  var usePlaylistItem = playlistItem > 0
   var mode = String(o.mode || "best")
-  var args = ["yt-dlp", "--no-playlist", "--playlist-items", "1", "--no-warnings", "--no-colors",
+  var args = ["yt-dlp", usePlaylistItem ? "--yes-playlist" : "--no-playlist",
+              "--playlist-items", usePlaylistItem ? String(playlistItem) : "1",
+              "--no-warnings", "--no-colors",
               "--no-quiet", "--newline", "--progress", "--no-simulate", "--socket-timeout", "15",
               "--max-filesize", MAX_DOWNLOAD_SIZE,
               "--match-filters", "!is_live & duration <=? " + MAX_DURATION_SECONDS,

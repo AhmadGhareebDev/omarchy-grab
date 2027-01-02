@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process"
 
 const source = readFileSync(new URL("../Model.js", import.meta.url), "utf8")
 // Evaluate in this realm so the returned objects and arrays compare directly.
-const Model = new Function(source.replace(/^\.pragma library\s*$/m, "") + "\n;return ({normalizeUrl, looksLikeUrl, normalizeDir, parseFolderQuery, buildFolderListArgs, folderSuggestions, parseInfo, pickThumbnail, videoChoices, filterChoices, formatDuration, formatSize, parseTime, buildSection, buildScanArgs, buildDownloadArgs, parseProgress, parseFile, cleanError, isUnsupportedUrlError, classifyYtdlpError, pathToFileUrl, validFormatId, isTimeoutExit, PROGRESS_TEMPLATE, BEST_SELECTOR, MAX_INFO_CHARS, MAX_ERROR_CHARS, SCAN_TIMEOUT_SECONDS, MAX_DOWNLOAD_BYTES, MAX_DOWNLOAD_SIZE, MAX_DURATION_SECONDS, MAX_DOWNLOAD_SECONDS, DOWNLOAD_HOME_PLACEHOLDER, DOWNLOAD_TMP_PLACEHOLDER, DOWNLOAD_TIMEOUT_EXIT, DOWNLOAD_BUDGET_EXIT, MAX_SCAN_INPUT_BYTES, SCAN_FILTER, SCAN_WRAPPER, SUPERVISOR_WRAPPER})")()
+const Model = new Function(source.replace(/^\.pragma library\s*$/m, "") + "\n;return ({normalizeUrl, looksLikeUrl, normalizeDir, parseFolderQuery, buildFolderListArgs, folderSuggestions, parseInfo, pickThumbnail, videoChoices, filterChoices, formatDuration, formatSize, parseTime, buildSection, buildScanArgs, buildDownloadArgs, parseProgress, parseFile, cleanError, isUnsupportedUrlError, classifyYtdlpError, pathToFileUrl, validFormatId, isTimeoutExit, PROGRESS_TEMPLATE, BEST_SELECTOR, MAX_INFO_CHARS, MAX_ERROR_CHARS, MAX_PLAYLIST_ENTRIES, SCAN_TIMEOUT_SECONDS, MAX_DOWNLOAD_BYTES, MAX_DOWNLOAD_SIZE, MAX_DURATION_SECONDS, MAX_DOWNLOAD_SECONDS, DOWNLOAD_HOME_PLACEHOLDER, DOWNLOAD_TMP_PLACEHOLDER, DOWNLOAD_TIMEOUT_EXIT, DOWNLOAD_BUDGET_EXIT, MAX_SCAN_INPUT_BYTES, SCAN_FILTER, SCAN_WRAPPER, SUPERVISOR_WRAPPER})")()
 
 let passed = 0
 function test(name, fn) {
@@ -95,13 +95,67 @@ test("parseInfo falls back to plain HTTP formats when there is no direct stream"
 
 test("parseInfo unwraps a one-entry playlist and rejects bad input", () => {
   const info = { _type: "playlist", entries: [{ _type: "video", title: "One", duration: 10, formats: [] }] }
-  assert.equal(Model.parseInfo(JSON.stringify(info)).title, "One")
+  const one = Model.parseInfo(JSON.stringify(info))
+  assert.equal(one.title, "One")
+  assert.equal(one.isPlaylist, false)
+  assert.equal(one.duration, 10)
   assert.equal(Model.parseInfo("null").ok, false)
   assert.equal(Model.parseInfo("[]").ok, false)
   assert.equal(Model.parseInfo("not json").ok, false)
   assert.equal(Model.parseInfo("{" + " ".repeat(9 * 1024 * 1024) + "}").code, "tooLarge")
   assert.equal(Model.parseInfo(JSON.stringify({ id: "abc" })).title, "abc")
   assert.equal(Model.parseInfo(JSON.stringify({ title: "Long", formats: [] })).choices.length, 0)
+  assert.deepEqual(Model.parseInfo(JSON.stringify({ _type: "playlist", entries: [] })), { ok: false, code: "emptyPlaylist" })
+})
+
+test("parseInfo reads playlist metadata and entries", () => {
+  const raw = {
+    _type: "playlist",
+    id: "PL123",
+    title: "Focus music",
+    uploader: "Loops",
+    thumbnail: "https://example.com/playlist.jpg",
+    playlist_count: 4,
+    entries: [
+      { _type: "url", title: "One", duration: 61, url: "https://example.com/watch?v=1" },
+      { _type: "url", id: "abc", title: "Two", duration: 120.5, webpage_url: "https://example.com/watch?v=2" },
+      // A thumbnail-only entry should not break parsing; bad URLs are ignored.
+      { _type: "url", title: "Three", url: "javascript:alert(1)", thumbnail: "https://example.com/t3.jpg" },
+      null,
+      { _type: "url", title: "  ", duration: -4, original_url: "https://example.com/watch?v=4" }
+    ]
+  }
+  const parsed = Model.parseInfo(JSON.stringify(raw))
+  assert.equal(parsed.ok, true)
+  assert.equal(parsed.isPlaylist, true)
+  assert.equal(parsed.title, "Focus music")
+  assert.equal(parsed.uploader, "Loops")
+  assert.equal(parsed.thumbnail, "https://example.com/playlist.jpg")
+  assert.equal(parsed.playlistCount, 4)
+  assert.equal(parsed.entriesTruncated, false)
+  assert.equal(parsed.entries.length, 4)
+  assert.deepEqual(parsed.entries.map(e => e.index), [1, 2, 3, 5])
+  assert.deepEqual(parsed.entries.map(e => e.title), ["One", "Two", "Three", "#5"])
+  assert.equal(parsed.entries[1].url, "https://example.com/watch?v=2")
+  assert.equal(parsed.entries[2].url, "")
+  assert.equal(parsed.entries[2].thumbnail, "https://example.com/t3.jpg")
+  assert.equal(parsed.entries[3].url, "https://example.com/watch?v=4")
+  assert.equal(parsed.entries[1].duration, 120.5)
+  assert.equal(parsed.entries[3].duration, 0)
+
+  const huge = {
+    _type: "playlist",
+    title: "Big",
+    entries_total: Model.MAX_PLAYLIST_ENTRIES + 25,
+    playlist_count: Model.MAX_PLAYLIST_ENTRIES + 25,
+    entries: Array.from({ length: Model.MAX_PLAYLIST_ENTRIES + 25 }, (_, i) => ({
+      title: "Item " + (i + 1), url: "https://example.com/v/" + (i + 1)
+    }))
+  }
+  const capped = Model.parseInfo(JSON.stringify(huge))
+  assert.equal(capped.entries.length, Model.MAX_PLAYLIST_ENTRIES)
+  assert.equal(capped.playlistCount, Model.MAX_PLAYLIST_ENTRIES + 25)
+  assert.equal(capped.entriesTruncated, true)
 })
 
 test("filterChoices matches resolution, codec, container and fps tokens", () => {
@@ -197,7 +251,7 @@ test("buildScanArgs keeps the URL behind -- and bounds time and output", () => {
   assert.equal(result.args[7], Model.SCAN_FILTER)
   assert.deepEqual(result.args.slice(8), result.rawArgs)
   assert.deepEqual(result.rawArgs, [
-    "yt-dlp", "--no-playlist", "--playlist-items", "1", "--no-warnings", "--no-colors",
+    "yt-dlp", "--flat-playlist", "--yes-playlist", "--no-warnings", "--no-colors",
     "--socket-timeout", "15", "-J", "--", "https://example.com/watch?v=a&list=b"
   ])
   assert.ok(Model.SCAN_WRAPPER.includes("timeout --kill-after=2"))
@@ -208,6 +262,32 @@ test("buildScanArgs keeps the URL behind -- and bounds time and output", () => {
   assert.equal(Model.isTimeoutExit(0), false)
   assert.equal(Model.isTimeoutExit(143), false)
   assert.deepEqual(Model.buildScanArgs("--version"), { ok: false, code: "url" })
+})
+
+test("buildScanArgs keeps YouTube video links single and playlist links flat", () => {
+  for (const url of [
+    "https://www.youtube.com/watch?v=abc&list=PL123",
+    "https://m.youtube.com/watch?v=abc&list=PL123",
+    "https://music.youtube.com/watch?v=abc&list=PL123",
+    "https://youtu.be/abc?list=PL123"
+  ]) {
+    const single = Model.buildScanArgs(url)
+    assert.equal(single.ok, true, url)
+    assert.ok(single.rawArgs.includes("--no-playlist"), url)
+    assert.deepEqual(single.rawArgs.slice(single.rawArgs.indexOf("--playlist-items"), single.rawArgs.indexOf("--playlist-items") + 2),
+                     ["--playlist-items", "1"], url)
+  }
+  for (const url of [
+    "https://www.youtube.com/playlist?list=PL123",
+    "https://www.youtube.com/watch?list=PL123",
+    "https://soundcloud.com/artist/sets/mix"
+  ]) {
+    const playlist = Model.buildScanArgs(url)
+    assert.equal(playlist.ok, true, url)
+    assert.ok(playlist.rawArgs.includes("--flat-playlist"), url)
+    assert.ok(playlist.rawArgs.includes("--yes-playlist"), url)
+    assert.ok(!playlist.rawArgs.includes("--no-playlist"), url)
+  }
 })
 
 test("buildDownloadArgs builds best, audio and quality downloads", () => {
@@ -225,6 +305,8 @@ test("buildDownloadArgs builds best, audio and quality downloads", () => {
   assert.equal(best.args[7], "/home/u/Videos")
   assert.deepEqual(best.args.slice(8), best.rawArgs)
   assert.equal(best.rawArgs[0], "yt-dlp")
+  assert.ok(best.rawArgs.includes("--no-playlist"))
+  assert.equal(best.rawArgs[best.rawArgs.indexOf("--playlist-items") + 1], "1")
   assert.equal(best.rawArgs[best.rawArgs.length - 1], "https://example.com/v")
   assert.equal(best.rawArgs[best.rawArgs.length - 2], "--")
   assert.ok(best.rawArgs.includes("-P"))
@@ -278,6 +360,21 @@ test("buildDownloadArgs applies the trim section", () => {
   assert.equal(result.ok, true)
   assert.equal(result.rawArgs[result.rawArgs.indexOf("--download-sections") + 1], "*00:00:10-00:00:20")
   assert.ok(result.rawArgs.includes("--force-keyframes-at-cuts"))
+})
+
+test("buildDownloadArgs selects one item when falling back to a playlist URL", () => {
+  const base = { url: "https://example.com/playlist?list=abc", dir: "/tmp", mode: "best", playlistItem: 3 }
+  const item = Model.buildDownloadArgs(base)
+  assert.equal(item.ok, true)
+  assert.ok(item.rawArgs.includes("--yes-playlist"))
+  assert.ok(!item.rawArgs.includes("--no-playlist"))
+  assert.equal(item.rawArgs[item.rawArgs.indexOf("--playlist-items") + 1], "3")
+  assert.equal(item.rawArgs[item.rawArgs.length - 1], "https://example.com/playlist?list=abc")
+  assert.equal(Model.buildDownloadArgs({ ...base, playlistItem: 0 }).code, "playlistItem")
+  assert.equal(Model.buildDownloadArgs({ ...base, playlistItem: -1 }).code, "playlistItem")
+  assert.equal(Model.buildDownloadArgs({ ...base, playlistItem: 1.5 }).code, "playlistItem")
+  assert.equal(Model.buildDownloadArgs({ ...base, playlistItem: 100001 }).code, "playlistItem")
+  assert.equal(Model.buildDownloadArgs({ ...base, playlistItem: "2" }).rawArgs[item.rawArgs.indexOf("--playlist-items") + 1], "2")
 })
 
 test("buildDownloadArgs adds subtitles and SponsorBlock options", () => {
@@ -443,6 +540,45 @@ test("scan wrapper filters bulk metadata, caps output/stderr and enforces its de
   assert.equal(parsed.title, "Test video")
   assert.equal(parsed.thumbnail, "https://example.com/t.jpg")
   assert.equal(parsed.choices[0].formatId, "137")
+
+  const playlistMeta = {
+    _type: "playlist",
+    title: "A playlist",
+    playlist_count: 3,
+    entries: [
+      { _type: "url", id: "a", title: "One", duration: 12, url: "https://example.com/v/a", formats: [], http_headers: { "User-Agent": "secret" } },
+      { _type: "url", id: "b", title: "Two", url: "https://example.com/v/b" },
+      { _type: "url", id: "c", title: "Three", url: "https://example.com/v/c" }
+    ]
+  }
+  const playlistFiltered = spawnSync("bash", [
+    "-c", Model.SCAN_WRAPPER, "grab-scan", "65536", "5", "1024", Model.SCAN_FILTER,
+    "bash", "-c", "printf %s \"$META\""
+  ], { encoding: "utf8", timeout: 10000, env: { ...process.env, META: JSON.stringify(playlistMeta) } })
+  assert.equal(playlistFiltered.status, 0)
+  const slimPlaylist = JSON.parse(playlistFiltered.stdout)
+  assert.equal(slimPlaylist.entries.length, 3)
+  assert.equal(slimPlaylist.entries_total, 3)
+  assert.equal(slimPlaylist.entries[0].http_headers, undefined)
+  assert.equal(slimPlaylist.entries[0].formats, undefined)
+  const parsedPlaylist = Model.parseInfo(playlistFiltered.stdout)
+  assert.equal(parsedPlaylist.isPlaylist, true)
+  assert.equal(parsedPlaylist.entries.length, 3)
+  assert.equal(parsedPlaylist.entries[1].title, "Two")
+  assert.equal(parsedPlaylist.entries[1].url, "https://example.com/v/b")
+  assert.equal(parsedPlaylist.entries[0].duration, 12)
+
+  const many = Array.from({ length: Model.MAX_PLAYLIST_ENTRIES + 7 }, (_, i) => ({
+    _type: "url", title: "V" + i, url: "https://example.com/" + i
+  }))
+  const manyFiltered = spawnSync("bash", [
+    "-c", Model.SCAN_WRAPPER, "grab-scan", "1048576", "5", "1024", Model.SCAN_FILTER,
+    "bash", "-c", "printf %s \"$META\""
+  ], { encoding: "utf8", timeout: 10000, env: { ...process.env, META: JSON.stringify({ _type: "playlist", entries: many }) } })
+  assert.equal(manyFiltered.status, 0)
+  const slimMany = JSON.parse(manyFiltered.stdout)
+  assert.equal(slimMany.entries.length, Model.MAX_PLAYLIST_ENTRIES)
+  assert.equal(slimMany.entries_total, Model.MAX_PLAYLIST_ENTRIES + 7)
 
   const capped = spawnSync("bash", [
     "-c", Model.SCAN_WRAPPER, "grab-scan", "50", "5", "1024", Model.SCAN_FILTER,

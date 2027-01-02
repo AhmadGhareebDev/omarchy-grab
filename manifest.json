@@ -7,11 +7,12 @@
   "license": "MIT",
   "homepage": "https://github.com/AhmadGhareebDev/omarchy-grab",
   "repository": "https://github.com/AhmadGhareebDev/omarchy-grab",
-  "description": "Download video or audio from YouTube and 1,000+ sites with yt-dlp — right from your bar.",
+  "description": "Download videos, playlists or MP3 audio from YouTube and 1,000+ sites with yt-dlp — right from your bar.",
   "keywords": [
     "youtube",
     "video",
     "audio",
+    "playlist",
     "download",
     "yt-dlp"
   ],
@@ -23,7 +24,7 @@
   },
   "barWidget": {
     "displayName": "omarchy-grab",
-    "description": "Download video or audio with yt-dlp",
+    "description": "Download video, audio or playlists with yt-dlp",
     "category": "Tools",
     "allowMultiple": false,
     "defaultSection": "right",

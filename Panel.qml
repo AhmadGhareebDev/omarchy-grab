@@ -40,10 +40,49 @@ Panel {
   property string mode: "best"
   property int qualityIndex: 0
   property string qualityFilter: ""
+  // A scanned playlist stays here while its entries are browsed or one entry
+  // is opened in detailIndex. root.info is the single video / detail scan.
+  property var playlist: null
+  property string playlistSourceUrl: ""
+  property var playlistItems: []
+  property int detailIndex: -1
+  property bool playlistExpanded: false
+  property int playlistIndex: 0
+  property bool detailScanning: false
+  property bool loadingDetail: false
+  property string detailErrorKey: ""
+  property string detailErrorDetail: ""
+  property int itemScanToken: 0
+  property int itemScanPendingIndex: -1
+  property int itemScanIndex: -1
+  property bool itemScanExited: false
+  property int itemScanExitCode: 0
+  property bool itemScanOutClosed: false
+  property bool itemScanErrClosed: false
+  property string itemScanOutText: ""
+  property string itemScanErrText: ""
+  readonly property int playlistPreviewCount: 5
   readonly property var filteredChoices: {
     var choices = root.info && root.info.choices ? root.info.choices : []
     return Model.filterChoices(choices, root.qualityFilter)
   }
+  readonly property bool isPlaylist: root.playlist !== null && root.detailIndex < 0
+  readonly property bool isDetail: root.playlist !== null && root.detailIndex >= 0
+  readonly property var playlistEntries: root.playlist && root.playlist.entries ? root.playlist.entries : []
+  readonly property var headerInfo: root.isPlaylist ? root.playlist : root.info
+  readonly property int playlistSelectedCount: {
+    var n = 0
+    for (var i = 0; i < root.playlistItems.length; i++)
+      if (root.playlistItems[i] && root.playlistItems[i].selected === true) n++
+    return n
+  }
+  readonly property bool playlistAllSelected: root.playlistEntries.length > 0
+      && root.playlistSelectedCount === root.playlistEntries.length
+  readonly property bool playlistNoneSelected: root.playlistEntries.length > 0
+      && root.playlistSelectedCount === 0
+  readonly property int playlistShownCount: root.playlistExpanded
+      ? root.playlistEntries.length
+      : Math.min(root.playlistEntries.length, root.playlistPreviewCount)
   property bool subtitles: false
   property bool sponsorblock: false
   property bool extrasOpen: false
@@ -76,6 +115,7 @@ Panel {
   readonly property var folderFieldItem: panel.loadedContent ? panel.loadedContent.folderField : null
   readonly property var qualityScrollItem: panel.loadedContent ? panel.loadedContent.qualityScroll : null
   readonly property var qualityFilterItem: panel.loadedContent ? panel.loadedContent.qualityFilterField : null
+  readonly property var playlistRepeaterItem: panel.loadedContent ? panel.loadedContent.playlistRows : null
   readonly property bool typing: root.urlFieldItem !== null && (
       root.urlFieldItem.activeFocus
       || root.startFieldItem.activeFocus
@@ -124,13 +164,22 @@ Panel {
   }
 
   readonly property bool hasDuration: root.info !== null && root.info.duration >= 1
-  readonly property bool hasThumbnail: root.info !== null && root.info.thumbnail !== ""
+  readonly property bool hasThumbnail: root.headerInfo !== null && root.headerInfo.thumbnail !== ""
   readonly property bool trimWhole: !root.hasDuration
       || (root.trimStart <= 0 && root.trimEnd >= Math.floor(root.info.duration))
-  readonly property bool wantsSection: root.hasDuration
+  readonly property bool wantsSection: root.info === null ? false : root.hasDuration
       ? !root.trimWhole
       : root.startFieldItem !== null && (root.startFieldItem.text.trim() !== "" || root.endFieldItem.text.trim() !== "")
-  readonly property string downloadLabel: root.wantsSection ? strings.t("panel.downloadSection") : strings.t("panel.download")
+  readonly property string downloadLabel: {
+    if (root.isDetail) return strings.t("panel.playlistDone")
+    if (root.isPlaylist) {
+      var count = root.playlistSelectedCount
+      if (count === 1) return strings.t("panel.downloadPlaylistOne")
+      if (count > 1) return strings.t("panel.downloadPlaylist").arg(count)
+      return strings.t("panel.download")
+    }
+    return root.wantsSection ? strings.t("panel.downloadSection") : strings.t("panel.download")
+  }
 
   readonly property string statusText: {
     if (root.errorText !== "") return root.errorText
@@ -143,12 +192,19 @@ Panel {
     if (root.errorKey === "") return ""
     return root.errorDetail !== "" ? strings.t(root.errorKey).arg(root.errorDetail) : strings.t(root.errorKey)
   }
+  readonly property string detailErrorText: {
+    if (root.detailErrorKey === "") return ""
+    return root.detailErrorDetail !== ""
+        ? strings.t(root.detailErrorKey).arg(root.detailErrorDetail)
+        : strings.t(root.detailErrorKey)
+  }
 
   onSettingsChanged: root.fillFolderField()
 
   // ---- Panel lifecycle.
   onOpenedChanged: {
     if (!opened) {
+      if (root.isDetail) root.syncDetailState()
       root.clearFolderSuggestions()
       return
     }
@@ -157,7 +213,7 @@ Panel {
     root.noticeKey = ""
     root.checkTools()
     root.fillFolderField()
-    Qt.callLater(root.focusUrl)
+    Qt.callLater(root.focusInitial)
   }
 
   // The popup's content is built lazily on first open, so the URL field can
@@ -165,7 +221,16 @@ Panel {
   onUrlFieldItemChanged: {
     if (!root.opened || !root.urlFieldItem) return
     root.fillFolderField()
-    Qt.callLater(root.focusUrl)
+    if (!root.isPlaylist && !root.isDetail) Qt.callLater(root.focusUrl)
+  }
+
+  function focusInitial() {
+    if (!root.opened) return
+    if (root.isPlaylist || root.isDetail) {
+      if (panel.loadedContent) panel.loadedContent.forceActiveFocus()
+      return
+    }
+    root.focusUrl()
   }
 
   function fillFolderField() {
@@ -332,6 +397,20 @@ Panel {
       root.qualityFilterItem.text = ""
   }
 
+  function clearScannedResult() {
+    root.cancelItemScan()
+    root.info = null
+    root.playlist = null
+    root.playlistSourceUrl = ""
+    root.playlistItems = []
+    root.detailIndex = -1
+    root.playlistExpanded = false
+    root.playlistIndex = 0
+    root.detailErrorKey = ""
+    root.detailErrorDetail = ""
+    root.loadingDetail = false
+  }
+
   function scan() {
     if (root.scanning || !root.urlFieldItem) return
     var built = Model.buildScanArgs(root.urlFieldItem.text)
@@ -344,8 +423,8 @@ Panel {
     root.errorDetail = ""
     root.noticeKey = ""
     root.scannedUrl = String(root.urlFieldItem.text).trim()
-    root.info = null
-    root.qualityFilter = ""
+    root.clearScannedResult()
+    root.clearQualityFilter()
     root.scanExited = false
     root.scanOutClosed = false
     root.scanErrClosed = false
@@ -386,11 +465,359 @@ Panel {
       return
     }
     root.fillFolderField()
+    if (parsed.isPlaylist === true) {
+      root.playlistSourceUrl = root.scannedUrl
+      root.playlist = parsed
+      root.playlistItems = root.makePlaylistState(parsed)
+      root.playlistExpanded = false
+      root.playlistIndex = 0
+      root.detailIndex = -1
+      root.info = null
+    } else {
+      root.playlist = null
+      root.playlistSourceUrl = ""
+      root.playlistItems = []
+      root.detailIndex = -1
+      root.info = parsed
+      root.mode = "best"
+      root.qualityIndex = 0
+      root.trimStart = 0
+      root.trimEnd = parsed.duration >= 1 ? Math.floor(parsed.duration) : 0
+    }
+    root.errorKey = ""
+    root.errorDetail = ""
+    root.noticeKey = ""
+  }
+
+  // ---- Playlist entry state and detail view.
+  function makePlaylistState(info) {
+    var items = []
+    var entries = info && info.entries ? info.entries : []
+    for (var i = 0; i < entries.length; i++) {
+      var duration = Number(entries[i].duration)
+      if (!isFinite(duration) || duration <= 0) duration = 0
+      items.push({
+        selected: true,
+        mode: "best",
+        formatId: "",
+        needsAudio: false,
+        qualityLabel: "",
+        trimStart: 0,
+        trimEnd: Math.floor(duration),
+        startText: "",
+        endText: "",
+        subtitles: false,
+        sponsorblock: false,
+        scanned: false,
+        info: null
+      })
+    }
+    return items
+  }
+
+  function copyPlaylistItem(item) {
+    var out = {}
+    if (item) for (var key in item) out[key] = item[key]
+    return out
+  }
+
+  function playlistItemState(index) {
+    var item = root.playlistItems[index]
+    return item ? item : null
+  }
+
+  function updatePlaylistItem(index, patch) {
+    if (!root.playlist || index < 0 || index >= root.playlistEntries.length) return
+    var items = root.playlistItems.slice()
+    var item = root.copyPlaylistItem(items[index])
+    for (var key in patch) item[key] = patch[key]
+    items[index] = item
+    root.playlistItems = items
+  }
+
+  function setPlaylistSelection(selected) {
+    if (!root.playlist) return
+    var items = []
+    for (var i = 0; i < root.playlistEntries.length; i++) {
+      var item = root.copyPlaylistItem(root.playlistItems[i])
+      item.selected = selected
+      items.push(item)
+    }
+    root.playlistItems = items
+    if (!selected) root.playlistIndex = 0
+  }
+
+  function togglePlaylistItem(index) {
+    if (!root.playlist || index < 0 || index >= root.playlistEntries.length) return
+    var item = root.playlistItemState(index)
+    root.updatePlaylistItem(index, { selected: !(item && item.selected === true) })
+    root.playlistIndex = index
+  }
+
+  function movePlaylistIndex(delta) {
+    var count = root.playlistShownCount
+    if (count <= 0) return
+    root.playlistIndex = Math.max(0, Math.min(count - 1, root.playlistIndex + delta))
+    root.revealPlaylistRow()
+  }
+
+  function revealPlaylistRow() {
+    var rep = root.playlistRepeaterItem
+    var scroll = panel.loadedContent ? panel.loadedContent.mainScroll : null
+    if (!rep || !scroll) return
+    var row = rep.itemAt(root.playlistIndex)
+    if (!row) return
+    var y = row.mapToItem(scroll.contentItem, 0, 0).y
+    var top = scroll.contentY
+    var bottom = top + scroll.height
+    if (y < top + Style.space(8)) scroll.contentY = Math.max(0, y - Style.space(8))
+    else if (y + row.height > bottom - Style.space(8)) {
+      var maxY = Math.max(0, scroll.contentHeight - scroll.height)
+      scroll.contentY = Math.min(maxY, y + row.height - scroll.height + Style.space(8))
+    }
+  }
+
+  function togglePlaylistExpanded() {
+    if (!root.playlist || root.playlistEntries.length <= root.playlistPreviewCount) return
+    root.playlistExpanded = !root.playlistExpanded
+    if (!root.playlistExpanded && root.playlistIndex >= root.playlistShownCount)
+      root.playlistIndex = Math.max(0, root.playlistShownCount - 1)
+    if (root.playlistExpanded) Qt.callLater(root.revealPlaylistRow)
+  }
+
+  function handleDeleteRequest() {
+    if (root.isPlaylist && root.playlistEntries.length > 0)
+      root.togglePlaylistItem(root.playlistIndex)
+  }
+
+  function cancelItemScan() {
+    root.itemScanToken += 1
+    root.itemScanPendingIndex = -1
+    root.detailScanning = false
+    if (itemScanProc.running) itemScanProc.running = false
+  }
+
+  function startItemScan(index) {
+    var entry = root.playlistEntries[index]
+    if (!entry || entry.url === "") {
+      if (root.detailIndex === index) root.detailScanning = false
+      return
+    }
+    var built = Model.buildScanArgs(entry.url)
+    if (!built.ok) {
+      if (root.detailIndex === index) root.detailScanning = false
+      return
+    }
+    if (root.detailIndex === index) root.detailScanning = true
+    if (itemScanProc.running) {
+      root.itemScanPendingIndex = index
+      root.itemScanToken += 1
+      itemScanProc.running = false
+      return
+    }
+    root.itemScanToken += 1
+    root.itemScanIndex = index
+    root.itemScanPendingIndex = -1
+    root.itemScanExited = false
+    root.itemScanOutClosed = false
+    root.itemScanErrClosed = false
+    root.itemScanExitCode = 0
+    root.itemScanOutText = ""
+    root.itemScanErrText = ""
+    itemScanProc.runToken = root.itemScanToken
+    itemScanProc.command = built.args
+    itemScanProc.running = true
+  }
+
+  function maybeFinishItemScan() {
+    if (!root.detailScanning) return
+    if (!root.itemScanExited || !root.itemScanOutClosed || !root.itemScanErrClosed) return
+    var index = root.itemScanIndex
+    if (index !== root.detailIndex) return
+    root.detailScanning = false
+    root.detailErrorKey = ""
+    root.detailErrorDetail = ""
+    if (root.itemScanOutText.length > Model.MAX_INFO_CHARS) {
+      root.detailErrorKey = "panel.error.tooLarge"
+      return
+    }
+    if (Model.isTimeoutExit(root.itemScanExitCode)) {
+      root.detailErrorKey = "panel.error.timeout"
+      return
+    }
+    if (root.itemScanExitCode !== 0) {
+      var detail = Model.cleanError(root.itemScanErrText)
+      var friendly = root.friendlyErrorKey(Model.classifyYtdlpError(detail))
+      if (friendly !== "") root.detailErrorKey = friendly
+      else if (detail !== "") {
+        root.detailErrorKey = "panel.error.scanFailed"
+        root.detailErrorDetail = detail
+      } else root.detailErrorKey = "panel.error.badJson"
+      return
+    }
+    var parsed = Model.parseInfo(root.itemScanOutText)
+    if (!parsed.ok) {
+      root.detailErrorKey = "panel.error." + parsed.code
+      return
+    }
+    if (parsed.isPlaylist) {
+      root.detailErrorKey = "panel.error.emptyPlaylist"
+      return
+    }
+    var current = root.playlistItemState(index)
+    var patched = { scanned: true, info: parsed }
+    if (!current || !(Number(current.trimEnd) > 0)) {
+      patched.trimEnd = parsed.duration >= 1 ? Math.floor(parsed.duration) : 0
+    }
+    root.updatePlaylistItem(index, patched)
+    root.loadingDetail = true
     root.info = parsed
+    if (parsed.duration >= 1) {
+      if (root.trimEnd <= 0) root.trimEnd = Math.floor(parsed.duration)
+      if (root.trimEnd > Math.floor(parsed.duration)) root.trimEnd = Math.floor(parsed.duration)
+    }
+    if (root.mode === "quality" && (!parsed.choices || parsed.choices.length === 0)) {
+      root.mode = "best"
+      root.qualityIndex = 0
+    } else if (root.qualityIndex >= root.filteredChoices.length) {
+      root.qualityIndex = 0
+    }
+    root.loadingDetail = false
+    root.syncDetailState()
+  }
+
+  function syncDetailState() {
+    if (!root.isDetail || root.loadingDetail) return
+    var item = root.copyPlaylistItem(root.playlistItemState(root.detailIndex))
+    item.mode = root.mode
+    item.subtitles = root.subtitles
+    item.sponsorblock = root.sponsorblock
+    item.trimStart = root.trimStart
+    item.trimEnd = root.trimEnd
+    item.startText = root.startFieldItem ? root.startFieldItem.text : (item.startText || "")
+    item.endText = root.endFieldItem ? root.endFieldItem.text : (item.endText || "")
+    if (root.mode === "quality") {
+      var choice = root.filteredChoices[root.qualityIndex]
+      item.formatId = choice ? choice.formatId : ""
+      item.needsAudio = choice ? choice.needsAudio : false
+      item.qualityLabel = choice ? choice.label : ""
+    }
+    var items = root.playlistItems.slice()
+    items[root.detailIndex] = item
+    root.playlistItems = items
+  }
+
+  function choiceIndexForFormat(formatId) {
+    if (!formatId) return 0
+    var list = root.info && root.info.choices ? root.info.choices : []
+    for (var i = 0; i < list.length; i++)
+      if (list[i].formatId === formatId) return i
+    return 0
+  }
+
+  function openPlaylistDetail(index) {
+    if (!root.playlist || index < 0 || index >= root.playlistEntries.length) return
+    if (root.isDetail) root.syncDetailState()
+    var entry = root.playlistEntries[index]
+    var item = root.copyPlaylistItem(root.playlistItemState(index))
+    root.loadingDetail = true
+    root.detailIndex = index
+    root.playlistIndex = index
+    root.errorKey = ""
+    root.errorDetail = ""
+    root.noticeKey = ""
+    root.detailErrorKey = ""
+    root.detailErrorDetail = ""
+    root.clearFolderSuggestions()
+    root.qualityFilter = ""
+    if (root.qualityFilterItem && root.qualityFilterItem.text !== "")
+      root.qualityFilterItem.text = ""
+    root.mode = item.mode || "best"
+    root.subtitles = item.subtitles === true
+    root.sponsorblock = item.sponsorblock === true
+    root.extrasOpen = false
+    var baseDuration = item.info && item.info.duration >= 1
+        ? item.info.duration
+        : (Number(entry.duration) || 0)
+    root.trimStart = Number(item.trimStart) > 0 ? Number(item.trimStart) : 0
+    root.trimEnd = Number(item.trimEnd) > 0 ? Number(item.trimEnd) : Math.floor(baseDuration)
+    if (root.startFieldItem) root.startFieldItem.text = item.startText || ""
+    if (root.endFieldItem) root.endFieldItem.text = item.endText || ""
+    if (item.info) {
+      root.info = item.info
+    } else {
+      root.info = {
+        ok: true,
+        isPlaylist: false,
+        title: entry.title || "",
+        uploader: entry.uploader || (root.playlist.uploader || ""),
+        duration: Number(entry.duration) || 0,
+        thumbnail: entry.thumbnail || "",
+        choices: []
+      }
+    }
+    root.qualityIndex = root.choiceIndexForFormat(item.formatId || "")
+    root.loadingDetail = false
+    root.detailScanning = false
+    if (item.scanned !== true) root.startItemScan(index)
+    Qt.callLater(function() {
+      if (panel.loadedContent) panel.loadedContent.forceActiveFocus()
+    })
+  }
+
+  function closePlaylistDetail() {
+    if (!root.isDetail) return
+    root.syncDetailState()
+    root.cancelItemScan()
+    var index = root.detailIndex
+    root.detailIndex = -1
+    root.playlistIndex = index
+    root.loadingDetail = true
+    root.info = null
     root.mode = "best"
     root.qualityIndex = 0
+    root.clearQualityFilter()
     root.trimStart = 0
-    root.trimEnd = parsed.duration >= 1 ? Math.floor(parsed.duration) : 0
+    root.trimEnd = 0
+    root.subtitles = false
+    root.sponsorblock = false
+    root.extrasOpen = false
+    if (root.startFieldItem) root.startFieldItem.text = ""
+    if (root.endFieldItem) root.endFieldItem.text = ""
+    root.loadingDetail = false
+    root.detailErrorKey = ""
+    root.detailErrorDetail = ""
+    root.errorKey = ""
+    root.errorDetail = ""
+    root.noticeKey = ""
+    Qt.callLater(function() {
+      if (panel.loadedContent) panel.loadedContent.forceActiveFocus()
+      root.revealPlaylistRow()
+    })
+  }
+
+  function playlistItemSummary(index) {
+    var item = root.playlistItemState(index)
+    if (!item) return strings.t("panel.modeBest")
+    var entry = root.playlistEntries[index] || {}
+    var parts = []
+    var modeLabel = item.mode === "audio" ? strings.t("panel.modeAudio")
+                  : item.mode === "quality" ? (item.qualityLabel || strings.t("panel.modeQuality"))
+                  : strings.t("panel.modeBest")
+    parts.push(modeLabel)
+    var duration = item.info && item.info.duration >= 1
+        ? item.info.duration
+        : (Number(entry.duration) || 0)
+    var trimmed = false
+    if (duration >= 1) {
+      trimmed = Number(item.trimStart) > 0 || Number(item.trimEnd) < Math.floor(duration)
+    } else {
+      trimmed = String(item.startText || "") !== "" || String(item.endText || "") !== ""
+    }
+    if (trimmed) parts.push(strings.t("panel.trimmed"))
+    if (item.subtitles === true && item.mode !== "audio") parts.push(strings.t("panel.subtitled"))
+    if (item.sponsorblock === true) parts.push(strings.t("panel.sponsorsSkipped"))
+    return parts.join(" · ")
   }
 
   Process {
@@ -416,6 +843,43 @@ Panel {
       root.scanExitCode = exitCode
       root.scanExited = true
       root.maybeFinishScan()
+    }
+  }
+
+  Process {
+    id: itemScanProc
+    property int runToken: 0
+    command: []
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        if (itemScanProc.runToken !== root.itemScanToken) return
+        root.itemScanOutText = String(text || "")
+        root.itemScanOutClosed = true
+        root.maybeFinishItemScan()
+      }
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        if (itemScanProc.runToken !== root.itemScanToken) return
+        root.itemScanErrText = String(text || "")
+        root.itemScanErrClosed = true
+        root.maybeFinishItemScan()
+      }
+    }
+    onExited: function(exitCode) {
+      if (itemScanProc.runToken !== root.itemScanToken) {
+        if (root.itemScanPendingIndex >= 0) {
+          var next = root.itemScanPendingIndex
+          root.itemScanPendingIndex = -1
+          Qt.callLater(function() { root.startItemScan(next) })
+        }
+        return
+      }
+      root.itemScanExitCode = exitCode
+      root.itemScanExited = true
+      root.maybeFinishItemScan()
     }
   }
 
@@ -448,87 +912,180 @@ Panel {
       root.bar.shell.updateEntryInline(root.moduleName, entry)
   }
 
-  function queueDownload() {
-    if (root.scanning) return
-    if (!root.info) {
-      root.scan()
-      return
-    }
-    var choice = null
-    if (root.mode === "quality") {
-      var choices = root.filteredChoices
-      choice = choices[root.qualityIndex] || null
-    }
-    var startText = ""
-    var endText = ""
-    if (root.hasDuration) {
-      if (!root.trimWhole) {
-        startText = String(Math.round(root.trimStart))
-        endText = String(Math.round(root.trimEnd))
-      }
-    } else {
-      startText = root.startFieldItem ? root.startFieldItem.text : ""
-      endText = root.endFieldItem ? root.endFieldItem.text : ""
-    }
-    var url = root.urlFieldItem ? root.urlFieldItem.text.trim() : ""
-    var built = Model.buildDownloadArgs({
-      url: url,
-      dir: root.effectiveDir(),
-      home: root.home,
-      mode: root.mode,
-      formatId: choice ? choice.formatId : "",
-      needsAudio: choice ? choice.needsAudio : false,
-      start: startText,
-      end: endText,
-      duration: root.info.duration,
-      subtitles: root.subtitles,
-      sponsorblock: root.sponsorblock
-    })
-    if (!built.ok) {
-      root.setError("panel.error." + built.code, "")
-      return
-    }
-    root.persistFolder()
-
-    var title = root.info.title !== "" ? root.info.title : url
-    var modeLabel = root.mode === "best" ? strings.t("panel.modeBest")
-                 : root.mode === "audio" ? strings.t("panel.modeAudio")
-                 : (choice ? choice.label : strings.t("panel.modeQuality"))
-    var labelParts = [modeLabel]
-    if (built.section !== "") labelParts.push(strings.t("panel.trimmed"))
-    if (root.subtitles && root.mode !== "audio") labelParts.push(strings.t("panel.subtitled"))
-    if (root.sponsorblock) labelParts.push(strings.t("panel.sponsorsSkipped"))
+  function createDownloadJob(url, title, formatLabel, built) {
     var job = jobComponent.createObject(root, {
       jobId: root.nextJobId,
       url: url,
       title: title,
       mode: root.mode,
-      formatLabel: labelParts.join(" · "),
+      formatLabel: formatLabel,
       trimmed: built.section !== "",
       dir: built.dir,
       args: built.args,
       status: "queued"
     })
-    if (!job) return
+    if (!job) return null
     root.nextJobId += 1
-    root.jobs = root.jobs.concat([job])
     job.changed.connect(function() { root.jobsRevision += 1 })
     job.finished.connect(function() { root.onJobFinished(job) })
+    return job
+  }
+
+  function queueDownload() {
+    if (root.scanning) return
+    if (root.isDetail) {
+      root.closePlaylistDetail()
+      return
+    }
+    if (!root.info && !root.isPlaylist) {
+      root.scan()
+      return
+    }
+    var dir = root.effectiveDir()
+    var plans = []
+
+    if (root.isPlaylist) {
+      if (root.playlistSelectedCount === 0) {
+        root.setError("panel.error.playlistNone", "")
+        return
+      }
+      for (var i = 0; i < root.playlistEntries.length; i++) {
+        var item = root.playlistItemState(i)
+        if (!item || item.selected !== true) continue
+        var entry = root.playlistEntries[i]
+        var itemMode = item.mode || "best"
+        var entryUrl = entry.url !== "" ? entry.url : root.playlistSourceUrl
+        var itemDuration = item.info && item.info.duration >= 1
+            ? item.info.duration
+            : (Number(entry.duration) || 0)
+        var startText = ""
+        var endText = ""
+        if (itemDuration >= 1) {
+          var whole = Number(item.trimStart) <= 0 && Number(item.trimEnd) >= Math.floor(itemDuration)
+          if (!whole) {
+            startText = String(Math.round(Number(item.trimStart) || 0))
+            endText = String(Math.round(Number(item.trimEnd) || 0))
+          }
+        } else {
+          startText = String(item.startText || "")
+          endText = String(item.endText || "")
+        }
+        var opts = {
+          url: entryUrl,
+          dir: dir,
+          home: root.home,
+          mode: itemMode,
+          formatId: itemMode === "quality" ? (item.formatId || "") : "",
+          needsAudio: itemMode === "quality" ? item.needsAudio === true : false,
+          start: startText,
+          end: endText,
+          duration: itemDuration,
+          subtitles: item.subtitles === true,
+          sponsorblock: item.sponsorblock === true
+        }
+        if (entry.url === "") opts.playlistItem = entry.index
+        var builtEntry = Model.buildDownloadArgs(opts)
+        if (!builtEntry.ok) {
+          root.setError("panel.error." + builtEntry.code, "")
+          return
+        }
+        var itemModeLabel = itemMode === "best" ? strings.t("panel.modeBest")
+                         : itemMode === "audio" ? strings.t("panel.modeAudio")
+                         : (item.qualityLabel || strings.t("panel.modeQuality"))
+        var labelParts = [strings.t("panel.playlistItemLabel").arg(entry.index), itemModeLabel]
+        if (builtEntry.section !== "") labelParts.push(strings.t("panel.trimmed"))
+        if (item.subtitles === true && itemMode !== "audio") labelParts.push(strings.t("panel.subtitled"))
+        if (item.sponsorblock === true) labelParts.push(strings.t("panel.sponsorsSkipped"))
+        plans.push({
+          url: entryUrl,
+          title: entry.title !== "" ? entry.title : entryUrl,
+          label: labelParts.join(" · "),
+          built: builtEntry
+        })
+      }
+    } else {
+      var choice = null
+      if (root.mode === "quality") {
+        var choices = root.filteredChoices
+        choice = choices[root.qualityIndex] || null
+      }
+      var startText = ""
+      var endText = ""
+      if (root.hasDuration) {
+        if (!root.trimWhole) {
+          startText = String(Math.round(root.trimStart))
+          endText = String(Math.round(root.trimEnd))
+        }
+      } else {
+        startText = root.startFieldItem ? root.startFieldItem.text : ""
+        endText = root.endFieldItem ? root.endFieldItem.text : ""
+      }
+      var modeLabel = root.mode === "best" ? strings.t("panel.modeBest")
+                   : root.mode === "audio" ? strings.t("panel.modeAudio")
+                   : (choice ? choice.label : strings.t("panel.modeQuality"))
+      var url = root.urlFieldItem ? root.urlFieldItem.text.trim() : ""
+      var built = Model.buildDownloadArgs({
+        url: url,
+        dir: dir,
+        home: root.home,
+        mode: root.mode,
+        formatId: choice ? choice.formatId : "",
+        needsAudio: choice ? choice.needsAudio : false,
+        start: startText,
+        end: endText,
+        duration: root.info.duration,
+        subtitles: root.subtitles,
+        sponsorblock: root.sponsorblock
+      })
+      if (!built.ok) {
+        root.setError("panel.error." + built.code, "")
+        return
+      }
+      var labelParts = [modeLabel]
+      if (built.section !== "") labelParts.push(strings.t("panel.trimmed"))
+      if (root.subtitles && root.mode !== "audio") labelParts.push(strings.t("panel.subtitled"))
+      if (root.sponsorblock) labelParts.push(strings.t("panel.sponsorsSkipped"))
+      plans.push({
+        url: url,
+        title: root.info.title !== "" ? root.info.title : url,
+        label: labelParts.join(" · "),
+        built: built
+      })
+    }
+
+    root.persistFolder()
+    var newJobs = []
+    for (var p = 0; p < plans.length; p++) {
+      var plan = plans[p]
+      var job = root.createDownloadJob(plan.url, plan.title, plan.label, plan.built)
+      if (!job) return
+      newJobs.push(job)
+    }
+    root.jobs = root.jobs.concat(newJobs)
     root.jobsRevision += 1
     root.clearFolderSuggestions()
 
     // Clear the scanned form so the next link can be pasted right away.
+    root.cancelItemScan()
     if (root.urlFieldItem) root.urlFieldItem.text = ""
     root.scannedUrl = ""
     root.info = null
+    root.playlist = null
+    root.playlistSourceUrl = ""
+    root.playlistItems = []
+    root.detailIndex = -1
+    root.playlistExpanded = false
+    root.playlistIndex = 0
     root.mode = "best"
     root.qualityIndex = 0
     root.clearQualityFilter()
     root.trimStart = 0
     root.trimEnd = 0
+    root.subtitles = false
+    root.sponsorblock = false
     root.errorKey = ""
     root.errorDetail = ""
-    root.noticeKey = "panel.queued"
+    root.noticeKey = newJobs.length > 1 ? "panel.queuedPlaylist" : "panel.queued"
     root.pumpQueue()
     Qt.callLater(function() {
       if (root.opened && root.urlFieldItem) {
@@ -670,8 +1227,8 @@ Panel {
         if (root.startFieldItem) fields.push(root.startFieldItem)
         if (root.endFieldItem) fields.push(root.endFieldItem)
       }
-      if (root.folderFieldItem) fields.push(root.folderFieldItem)
     }
+    if (root.folderFieldItem) fields.push(root.folderFieldItem)
     return fields
   }
 
@@ -718,7 +1275,8 @@ Panel {
       }
     }
     if (event.key === Qt.Key_Escape) {
-      root.close()
+      if (root.isDetail) root.closePlaylistDetail()
+      else root.close()
       event.accepted = true
       return
     }
@@ -731,7 +1289,8 @@ Panel {
     if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
       event.accepted = true
       if (kind === "url") root.scan()
-      else if (root.info) root.queueDownload()
+      else if (root.isDetail) root.closePlaylistDetail()
+      else if (root.info || root.isPlaylist) root.queueDownload()
       else root.scan()
     }
   }
@@ -740,12 +1299,14 @@ Panel {
     if (root.scanning || !root.info || root.mode === "audio") return
     root.extrasOpen = true
     root.subtitles = !root.subtitles
+    root.syncDetailState()
   }
 
   function toggleSponsorblock() {
     if (root.scanning || !root.info) return
     root.extrasOpen = true
     root.sponsorblock = !root.sponsorblock
+    root.syncDetailState()
   }
 
   function setMode(next) {
@@ -755,10 +1316,17 @@ Panel {
     if (next === "quality") Qt.callLater(function() {
       if (root.qualityScrollItem) root.qualityScrollItem.revealSelected()
     })
+    root.syncDetailState()
   }
 
   function moveCursor(dx, dy) {
-    if (root.scanning || !root.info) return
+    if (root.scanning) return
+    if (root.isPlaylist) {
+      if (dy !== 0) root.movePlaylistIndex(dy)
+      else if (dx > 0 && root.playlistEntries.length > 0) root.openPlaylistDetail(root.playlistIndex)
+      return
+    }
+    if (!root.info) return
     var modes = ["best", "audio", "quality"]
     if (dx !== 0) {
       var start = modes.indexOf(root.mode)
@@ -767,12 +1335,14 @@ Panel {
         var candidate = modes[(start + dx * step + modes.length * step) % modes.length]
         if (candidate === "quality" && root.info.choices.length === 0) continue
         root.mode = candidate
+        root.syncDetailState()
         return
       }
     }
     if (dy !== 0 && root.mode === "quality" && root.filteredChoices.length > 0) {
       root.qualityIndex = Math.max(0, Math.min(root.filteredChoices.length - 1, root.qualityIndex + dy))
       if (root.qualityScrollItem) root.qualityScrollItem.revealSelected()
+      root.syncDetailState()
     }
   }
 
@@ -783,6 +1353,14 @@ Panel {
       return
     }
     if (root.scanning) return
+    if (root.isPlaylist) {
+      if (key === "a") root.setPlaylistSelection(true)
+      else if (key === "n") root.setPlaylistSelection(false)
+      else if (key === "e") root.openPlaylistDetail(root.playlistIndex)
+      else if (key === "m") root.togglePlaylistExpanded()
+      else if (key === "s") root.scan()
+      return
+    }
     if (key === "b") root.setMode("best")
     else if (key === "a") root.setMode("audio")
     else if (key === "q") root.setMode("quality")
@@ -832,16 +1410,23 @@ Panel {
       property alias folderField: folderField
       property alias qualityScroll: qualityScroll
       property alias qualityFilterField: qualityFilterField
+      property alias playlistRows: playlistRows
+      property alias mainScroll: mainScroll
       implicitHeight: mainColumn.implicitHeight
       anchors.fill: parent
       blocked: root.typing
       onMoveRequested: function(dx, dy) { root.moveCursor(dx, dy) }
       onActivateRequested: function(modifiers) {
         if (root.scanning) return
-        if (root.info) root.queueDownload()
+        if (root.isDetail) root.closePlaylistDetail()
+        else if (root.info || root.isPlaylist) root.queueDownload()
         else root.scan()
       }
-      onCloseRequested: root.close()
+      onCloseRequested: function() {
+        if (root.isDetail) root.closePlaylistDetail()
+        else root.close()
+      }
+      onDeleteRequested: root.handleDeleteRequest()
       onTabRequested: function(direction) {
         root.cycleField(direction, null)
       }
@@ -877,7 +1462,7 @@ Panel {
               inputMethodHints: Qt.ImhNoPredictiveText
               onTextChanged: {
                 if (text.trim() !== root.scannedUrl) {
-                  root.info = null
+                  root.clearScannedResult()
                   root.errorKey = ""
                   root.errorDetail = ""
                   root.noticeKey = ""
@@ -1209,7 +1794,7 @@ Panel {
           // ---- Idle empty state.
           Text {
             width: parent.width
-            visible: !root.info && !root.scanning && root.jobs.length === 0
+            visible: !root.info && !root.playlist && !root.scanning && root.jobs.length === 0
             textFormat: Text.PlainText
             text: strings.t("panel.emptyHint")
             color: root.mutedColor
@@ -1218,11 +1803,43 @@ Panel {
             wrapMode: Text.Wrap
           }
 
-          // ---- The scan result and download form.
+          // ---- The scan result, playlist and download form.
           Column {
             width: parent.width
-            visible: root.info !== null && !root.scanning
+            visible: (root.info !== null || root.isPlaylist) && !root.scanning
             spacing: Style.space(12)
+
+            // ---- Detail back row.
+            Row {
+              width: parent.width
+              visible: root.isDetail
+              spacing: Style.space(8)
+
+              Button {
+                id: backButton
+                text: strings.t("panel.playlistBack")
+                foreground: root.contentForeground
+                accent: root.accentColor
+                fontFamily: root.contentFontFamily
+                fontSize: Style.font.bodySmall
+                horizontalPadding: Style.space(8)
+                verticalPadding: Style.space(2)
+                bordered: true
+                onClicked: root.closePlaylistDetail()
+              }
+              Text {
+                width: Math.max(0, parent.width - backButton.width - parent.spacing)
+                textFormat: Text.PlainText
+                text: root.isDetail && root.detailIndex >= 0 && root.playlistEntries[root.detailIndex]
+                      ? strings.t("panel.playlistItemMeta").arg(root.playlistEntries[root.detailIndex].index).arg(root.playlistEntries.length)
+                      : ""
+                color: root.mutedColor
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.bodySmall
+                elide: Text.ElideRight
+                anchors.verticalCenter: parent.verticalCenter
+              }
+            }
 
             Row {
               width: parent.width
@@ -1241,7 +1858,7 @@ Panel {
                   id: thumbnailImage
                   anchors.fill: parent
                   anchors.margins: 1
-                  url: root.hasThumbnail ? root.info.thumbnail : ""
+                  url: root.hasThumbnail ? root.headerInfo.thumbnail : ""
                   crop: true
                   cache: true
                   asynchronous: true
@@ -1265,7 +1882,7 @@ Panel {
                 Text {
                   width: parent.width
                   textFormat: Text.PlainText
-                  text: root.info ? root.info.title : ""
+                  text: root.headerInfo ? root.headerInfo.title : ""
                   color: root.contentForeground
                   font.family: root.contentFontFamily
                   font.pixelSize: Style.font.title
@@ -1279,10 +1896,16 @@ Panel {
                   textFormat: Text.PlainText
                   visible: text !== ""
                   text: {
-                    if (!root.info) return ""
+                    if (!root.headerInfo) return ""
                     var parts = []
-                    if (root.info.uploader !== "") parts.push(root.info.uploader)
-                    if (root.info.duration > 0) parts.push(Model.formatDuration(root.info.duration))
+                    if (root.headerInfo.uploader !== "") parts.push(root.headerInfo.uploader)
+                    if (root.isPlaylist) {
+                      parts.push(root.headerInfo.entriesTruncated
+                                 ? strings.t("panel.playlistMetaTruncated").arg(root.headerInfo.playlistCount).arg(root.playlistEntries.length)
+                                 : strings.t("panel.playlistMeta").arg(root.playlistEntries.length))
+                    } else if (root.headerInfo.duration > 0) {
+                      parts.push(Model.formatDuration(root.headerInfo.duration))
+                    }
                     return parts.join(" · ")
                   }
                   color: root.mutedColor
@@ -1293,9 +1916,248 @@ Panel {
               }
             }
 
-            // ---- Download type.
+            // ---- Playlist overview: the videos are listed directly, with a
+            //      toggle per video and a detail pane for per-video options.
             Column {
               width: parent.width
+              visible: root.isPlaylist
+              spacing: Style.space(8)
+
+              Row {
+                width: parent.width
+                spacing: Style.space(6)
+
+                Text {
+                  width: Math.max(0, parent.width - selectAllButton.width - clearButton.width - parent.spacing * 2)
+                  textFormat: Text.PlainText
+                  text: strings.t("panel.playlistSelected").arg(root.playlistSelectedCount).arg(root.playlistEntries.length)
+                  color: root.mutedColor
+                  font.family: root.contentFontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  elide: Text.ElideRight
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+                Button {
+                  id: selectAllButton
+                  text: strings.t("panel.playlistSelectAll")
+                  foreground: root.contentForeground
+                  accent: root.accentColor
+                  fontFamily: root.contentFontFamily
+                  fontSize: Style.font.bodySmall
+                  horizontalPadding: Style.space(8)
+                  verticalPadding: Style.space(2)
+                  bordered: true
+                  selected: root.playlistAllSelected
+                  hasCursor: root.playlistAllSelected
+                  onClicked: root.setPlaylistSelection(true)
+                }
+                Button {
+                  id: clearButton
+                  text: strings.t("panel.playlistSelectNone")
+                  foreground: root.contentForeground
+                  accent: root.accentColor
+                  fontFamily: root.contentFontFamily
+                  fontSize: Style.font.bodySmall
+                  horizontalPadding: Style.space(8)
+                  verticalPadding: Style.space(2)
+                  bordered: true
+                  selected: root.playlistNoneSelected
+                  hasCursor: root.playlistNoneSelected
+                  onClicked: root.setPlaylistSelection(false)
+                }
+              }
+
+              Text {
+                width: parent.width
+                visible: root.playlistEntries.length > 0
+                textFormat: Text.PlainText
+                text: strings.t("panel.playlistClickHint")
+                color: root.mutedColor
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              Column {
+                id: playlistColumn
+                width: parent.width
+                spacing: Style.space(2)
+
+                Repeater {
+                  id: playlistRows
+                  model: root.playlistShownCount
+
+                  Rectangle {
+                    id: playlistRow
+                    required property int index
+                    readonly property var entry: root.playlistEntries[index] || ({})
+                    readonly property var itemState: root.playlistItems[index] || ({})
+                    readonly property bool checked: itemState.selected === true
+                    readonly property bool highlighted: index === root.playlistIndex
+
+                    width: playlistColumn.width
+                    height: playlistRowBody.implicitHeight + Style.space(10)
+                    radius: Style.cornerRadius
+                    color: highlighted
+                           ? Style.selectedFillFor(root.contentForeground, root.accentColor)
+                           : rowOpenMouse.containsMouse ? Style.hoverFillFor(root.contentForeground, root.accentColor) : "transparent"
+
+                    MouseArea {
+                      id: rowOpenMouse
+                      anchors.fill: parent
+                      hoverEnabled: true
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: {
+                        root.playlistIndex = playlistRow.index
+                        root.openPlaylistDetail(playlistRow.index)
+                      }
+                    }
+
+                    Row {
+                      id: playlistRowBody
+                      anchors.left: parent.left
+                      anchors.leftMargin: Style.space(8)
+                      anchors.right: parent.right
+                      anchors.rightMargin: Style.space(8)
+                      anchors.verticalCenter: parent.verticalCenter
+                      spacing: Style.space(8)
+
+                      Rectangle {
+                        width: Style.space(15)
+                        height: Style.space(15)
+                        radius: Math.min(4, Style.cornerRadius)
+                        color: playlistRow.checked ? root.accentColor : "transparent"
+                        border.width: Math.max(1, Style.space(1))
+                        border.color: playlistRow.checked ? root.accentColor : root.mutedColor
+                        anchors.verticalCenter: parent.verticalCenter
+
+                        Text {
+                          anchors.centerIn: parent
+                          visible: playlistRow.checked
+                          text: "✓"
+                          textFormat: Text.PlainText
+                          color: Commons.Color.background
+                          font.family: root.contentFontFamily
+                          font.pixelSize: Style.font.caption
+                          font.bold: true
+                        }
+
+                        MouseArea {
+                          id: checkboxMouse
+                          anchors.fill: parent
+                          hoverEnabled: true
+                          cursorShape: Qt.PointingHandCursor
+                          onClicked: {
+                            root.playlistIndex = playlistRow.index
+                            root.togglePlaylistItem(playlistRow.index)
+                          }
+                        }
+                      }
+
+                      Column {
+                        width: Math.max(0, parent.width - Style.space(15) - durationText.implicitWidth - parent.spacing * 2)
+                        spacing: Style.space(1)
+                        anchors.verticalCenter: parent.verticalCenter
+
+                        Text {
+                          width: parent.width
+                          textFormat: Text.PlainText
+                          text: playlistRow.entry.title || ""
+                          color: playlistRow.highlighted
+                                 ? Style.selectedStateColor(root.contentForeground, root.accentColor)
+                                 : root.contentForeground
+                          font.family: root.contentFontFamily
+                          font.pixelSize: Style.font.bodySmall
+                          elide: Text.ElideRight
+                        }
+                        Text {
+                          width: parent.width
+                          textFormat: Text.PlainText
+                          text: root.playlistItemSummary(playlistRow.index)
+                          color: playlistRow.highlighted
+                                 ? Style.selectedStateColor(root.contentForeground, root.accentColor)
+                                 : root.mutedColor
+                          font.family: root.contentFontFamily
+                          font.pixelSize: Style.font.caption
+                          elide: Text.ElideRight
+                        }
+                      }
+
+                      Text {
+                        id: durationText
+                        visible: (playlistRow.entry.duration || 0) > 0
+                        textFormat: Text.PlainText
+                        text: (playlistRow.entry.duration || 0) > 0 ? Model.formatDuration(playlistRow.entry.duration) : ""
+                        color: playlistRow.highlighted
+                               ? Style.selectedStateColor(root.contentForeground, root.accentColor)
+                               : root.mutedColor
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.caption
+                        anchors.verticalCenter: parent.verticalCenter
+                      }
+                    }
+                  }
+                }
+              }
+
+              Button {
+                visible: root.playlistEntries.length > root.playlistPreviewCount
+                text: root.playlistExpanded
+                      ? strings.t("panel.playlistShowLess")
+                      : strings.t("panel.playlistShowMore").arg(root.playlistEntries.length - root.playlistPreviewCount)
+                foreground: root.contentForeground
+                accent: root.accentColor
+                fontFamily: root.contentFontFamily
+                fontSize: Style.font.bodySmall
+                horizontalPadding: Style.space(8)
+                verticalPadding: Style.space(2)
+                bordered: true
+                onClicked: root.togglePlaylistExpanded()
+              }
+            }
+
+            // ---- Reading formats for the opened playlist video.
+            Row {
+              visible: root.isDetail && root.detailScanning
+              spacing: Style.space(8)
+              Text {
+                text: "󰦖"
+                textFormat: Text.PlainText
+                color: root.mutedColor
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.body
+                RotationAnimator on rotation {
+                  running: root.detailScanning && !Style.reduceMotion
+                  from: 0; to: 360
+                  duration: Style.duration(900)
+                  loops: Animation.Infinite
+                }
+              }
+              Text {
+                textFormat: Text.PlainText
+                text: strings.t("panel.playlistScanningItem")
+                color: root.mutedColor
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.bodySmall
+                anchors.verticalCenter: parent.verticalCenter
+              }
+            }
+
+            Text {
+              width: parent.width
+              visible: root.isDetail && root.detailErrorText !== ""
+              textFormat: Text.PlainText
+              text: root.detailErrorText
+              color: Commons.Color.urgent
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.bodySmall
+              wrapMode: Text.Wrap
+            }
+
+            // ---- Download type (single video and opened playlist item).
+            Column {
+              width: parent.width
+              visible: !root.isPlaylist
               spacing: Style.space(6)
 
               Row {
@@ -1322,6 +2184,7 @@ Panel {
                   onClicked: root.setMode("audio")
                 }
                 Button {
+                  visible: !root.isPlaylist
                   text: strings.t("panel.modeQuality")
                   foreground: root.contentForeground
                   accent: root.accentColor
@@ -1338,8 +2201,8 @@ Panel {
                 width: parent.width
                 textFormat: Text.PlainText
                 text: root.mode === "best" ? strings.t("panel.bestNote")
-                     : root.mode === "audio" ? strings.t("panel.audioNote")
-                     : strings.t("panel.qualityNote")
+                      : root.mode === "audio" ? strings.t("panel.audioNote")
+                      : strings.t("panel.qualityNote")
                 color: root.mutedColor
                 font.family: root.contentFontFamily
                 font.pixelSize: Style.font.bodySmall
@@ -1397,7 +2260,7 @@ Panel {
             // ---- Quality list, shown only for Quality mode.
             Column {
               width: parent.width
-              visible: root.mode === "quality"
+              visible: !root.isPlaylist && root.mode === "quality"
               spacing: Style.space(4)
 
               TextField {
@@ -1414,6 +2277,7 @@ Panel {
                   if (root.qualityFilter === text) return
                   root.qualityFilter = text
                   root.qualityIndex = 0
+                  root.syncDetailState()
                   Qt.callLater(function() {
                     if (root.qualityScrollItem) root.qualityScrollItem.revealSelected()
                   })
@@ -1521,7 +2385,10 @@ Panel {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: root.qualityIndex = qualityRow.index
+                        onClicked: {
+                          root.qualityIndex = qualityRow.index
+                          root.syncDetailState()
+                        }
                       }
                     }
                   }
@@ -1532,6 +2399,7 @@ Panel {
             // ---- Trim range.
             Column {
               width: parent.width
+              visible: !root.isPlaylist
               spacing: Style.space(5)
 
               Text {
@@ -1555,6 +2423,7 @@ Panel {
                 onRangeChanged: function(start, end) {
                   root.trimStart = start
                   root.trimEnd = end
+                  root.syncDetailState()
                 }
               }
               Row {
@@ -1570,6 +2439,7 @@ Panel {
                   activeFocusOnTab: true
                   inputMethodHints: Qt.ImhNoPredictiveText
                   Keys.onPressed: function(event) { root.handleFieldKey(event, "trim") }
+                  onTextChanged: root.syncDetailState()
                 }
                 Text {
                   text: "–"
@@ -1588,6 +2458,7 @@ Panel {
                   activeFocusOnTab: true
                   inputMethodHints: Qt.ImhNoPredictiveText
                   Keys.onPressed: function(event) { root.handleFieldKey(event, "trim") }
+                  onTextChanged: root.syncDetailState()
                 }
                 Text {
                   visible: root.info !== null && root.info.duration > 0
@@ -1714,7 +2585,9 @@ Panel {
               Text {
                 width: Math.max(0, parent.width - downloadButton.width - parent.spacing)
                 textFormat: Text.PlainText
-                text: strings.t("panel.keysHint")
+                text: root.isPlaylist ? strings.t("panel.playlistKeysHint")
+                      : root.isDetail ? strings.t("panel.detailKeysHint")
+                      : strings.t("panel.keysHint")
                 color: root.mutedColor
                 font.family: root.contentFontFamily
                 font.pixelSize: Style.font.caption
@@ -1731,7 +2604,8 @@ Panel {
                 selected: true
                 hasCursor: true
                 enabled: !root.scanning && !root.missingYtdlp && !root.missingFfmpeg
-                onClicked: root.queueDownload()
+                         && !(root.isPlaylist && root.playlistSelectedCount === 0)
+                onClicked: root.isDetail ? root.closePlaylistDetail() : root.queueDownload()
               }
             }
           }
