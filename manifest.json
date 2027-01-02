@@ -7,7 +7,7 @@
   "license": "MIT",
   "homepage": "https://github.com/AhmadGhareebDev/omarchy-grab",
   "repository": "https://github.com/AhmadGhareebDev/omarchy-grab",
-  "description": "Scan a video's formats with yt-dlp, pick best, audio or an exact quality, optionally trim or add subtitles, and queue downloads from the bar.",
+  "description": "Download video or audio from YouTube and 1,000+ sites with yt-dlp — right from your bar.",
   "keywords": [
     "youtube",
     "video",

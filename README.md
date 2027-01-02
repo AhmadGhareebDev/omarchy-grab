@@ -4,7 +4,7 @@ An Omarchy shell plugin (bar widget + popup panel) that wraps [`yt-dlp`](https:/
 
 To be upfront: omarchy-grab is a small front-end around `yt-dlp`. It does not download anything by itself, and support for a site is whatever `yt-dlp` supports.
 
-![omarchy-grab panel with a YouTube link scanned in Best mode](preview.png)
+![omarchy-grab thumbnail showing the panel scanning a YouTube link in Best mode and a SoundCloud track in MP3 mode](preview.png)
 
 ## Screenshots
 
