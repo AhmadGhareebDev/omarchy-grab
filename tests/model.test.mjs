@@ -1,6 +1,6 @@
 // Run with: node tests/model.test.mjs
 import assert from "node:assert/strict"
-import { readFileSync, mkdtempSync, readdirSync, rmSync } from "node:fs"
+import { readFileSync, writeFileSync, mkdtempSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { spawnSync } from "node:child_process"
@@ -551,6 +551,35 @@ test("download supervisor moves finished output and prints its final path", () =
     assert.equal(done.stderr, "")
     assert.deepEqual(readdirSync(base), ["My Video [id].mp4"])
     assert.ok(done.stdout.trim().endsWith("GRABFILE|" + join(base, "My Video [id].mp4")))
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test("download supervisor never overwrites existing destination files", () => {
+  const base = mkdtempSync(join(tmpdir(), "grab-collision-"))
+  try {
+    writeFileSync(join(base, "My Video [id].mp4"), "original")
+    writeFileSync(join(base, "My Video [id] (1).mp4"), "older repeat")
+    const script = [
+      'tmp=""',
+      'prev=""',
+      'for a in "$@"; do if [ "$prev" = "-P" ]; then tmp="$a"; fi; prev="$a"; done',
+      '[ -n "$tmp" ] || exit 9',
+      'printf new > "$tmp/My Video [id].mp4"'
+    ].join("; ")
+    const done = spawnSync("bash", [
+      "-c", Model.SUPERVISOR_WRAPPER, "grab-run", "60", "100000", "1024", base,
+      "bash", "-c", script, "fake", "--paths", "temp:" + Model.DOWNLOAD_TMP_PLACEHOLDER,
+      "-P", Model.DOWNLOAD_HOME_PLACEHOLDER
+    ], { encoding: "utf8", timeout: 6000 })
+    assert.equal(done.status, 0)
+    assert.equal(done.stderr, "")
+    assert.equal(readFileSync(join(base, "My Video [id].mp4"), "utf8"), "original")
+    assert.equal(readFileSync(join(base, "My Video [id] (1).mp4"), "utf8"), "older repeat")
+    assert.equal(readFileSync(join(base, "My Video [id] (2).mp4"), "utf8"), "new")
+    assert.ok(done.stdout.trim().endsWith("GRABFILE|" + join(base, "My Video [id] (2).mp4")))
+    assert.equal(readdirSync(base).filter(name => name.startsWith(".grab-tmp-")).length, 0)
   } finally {
     rmSync(base, { recursive: true, force: true })
   }

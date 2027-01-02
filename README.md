@@ -109,6 +109,7 @@ YouTube only offers H.264 up to 1080p; 1440p and above are VP9 or AV1. `yt-dlp`'
 - Up to two downloads run at once; additional jobs wait in the queue.
 - Metadata scans are capped at 8 MB of output and 60 seconds total.
 - Downloads are capped at 8 GB on disk (temporary, intermediate and final files), 6 hours of media and 6 hours total elapsed time; live streams are not supported. The size limit is checked on disk while downloading and post-processing, not only from yt-dlp's progress counters. The limits live at the top of `Model.js`.
+- Existing files are never overwritten. If the destination filename is already taken, the new download is saved with a ` (1)`, ` (2)`, … suffix before the extension.
 - No login, cookies or browser-cookie import — age-restricted, private or members-only videos fail with `yt-dlp`'s error message shown in the panel.
 - Trimming uses `--download-sections` with `--force-keyframes-at-cuts`.
 - Subtitles are English only (`en`, `en-*`); video modes only (`Best` / `Quality`), not MP3.
