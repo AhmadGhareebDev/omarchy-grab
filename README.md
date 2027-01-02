@@ -4,6 +4,14 @@ An Omarchy shell plugin (bar widget + popup panel) that wraps [`yt-dlp`](https:/
 
 To be upfront: Grab is a small front-end around `yt-dlp`. It does not download anything by itself, and support for a site is whatever `yt-dlp` supports.
 
+![Grab panel with a YouTube link scanned in Best mode](preview.png)
+
+## Screenshots
+
+- [YouTube — Best](screenshots/youtube-best.png)
+- [YouTube — Quality filter](screenshots/youtube-quality.png)
+- [SoundCloud — MP3](screenshots/soundcloud-mp3.png)
+
 ## Features
 
 - Paste a link (a copied URL is offered automatically when the panel opens) and scan it with `yt-dlp`.

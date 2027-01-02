@@ -1,5 +1,6 @@
 # Screenshots and scratch files
 *.png
 !preview.png
+!screenshots/*.png
 tests/out/
 node_modules/
